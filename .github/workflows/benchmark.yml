@@ -1,10 +1,10 @@
 name: Run benchmarks
 permissions:
   contents: read
- 
+
 on:
   push:
-    branches: 
+    branches:
     - "*"
   pull_request:
     types: [opened, reopened, synchronize]
@@ -30,86 +30,86 @@ jobs:
           go-version: ${{ matrix.go-version }}
       - name: Display Go version
         run: go version
-      - name: Restore main benchmark
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: restore-main-benchmark
-        with:
-          path: bench/main.txt
-          key: main-benchmark-6-${{ github.sha }}
-      - name: Checkout main
-        if: steps.restore-main-benchmark.outputs.cache-hit != 'true'
+      - name: Checkout branch with full history and tags
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
-          ref: main
-          clean: false
-      - name: Install dependencies
-        if: steps.restore-main-benchmark.outputs.cache-hit != 'true'
-        run: go get .
-      - name: Build
-        if: steps.restore-main-benchmark.outputs.cache-hit != 'true'
-        run: go build -v ./...
-      - run: mkdir -p bench
-        if: steps.restore-main-benchmark.outputs.cache-hit != 'true'
-      - name: Benchmark
-        if: steps.restore-main-benchmark.outputs.cache-hit != 'true'
-        run: go test -timeout=9999999s -bench=. -benchmem -count=6  ./... | tee bench/main.txt
-      - name: Save main benchmark
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.restore-main-benchmark.outputs.cache-hit != 'true'
-        with:
-          path: bench/main.txt
-          key: ${{ steps.restore-main-benchmark.outputs.cache-primary-key }}
-      - name: Checkout branch
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Restore main benchmark
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: bench/main.txt
-          key: main-benchmark-6-${{ github.sha }}
-          fail-on-cache-miss: true
-      - name: Install dependencies
-        run: go get .
-      - name: Build
-        run: go build -v ./...
-      - name: Benchmark
-        run: go test -timeout=9999999s -bench=. -benchmem -count=6  ./... | tee bench/${{github.sha}}.txt
+          fetch-depth: 0
+      - name: Resolve baseline refs (main and last stable release)
+        id: refs
+        run: |
+          git fetch origin main --tags
+          MAIN_SHA=$(git rev-parse origin/main)
+          LAST_RELEASE=$(git tag --list 'v*' --sort=-v:refname | grep -Ev 'alpha|beta|rc' | head -n 1 || true)
+          RELEASE_SHA=""
+          if [ -n "$LAST_RELEASE" ]; then
+            RELEASE_SHA=$(git rev-parse "${LAST_RELEASE}^{commit}")
+          fi
+          echo "main_sha=$MAIN_SHA" >> "$GITHUB_OUTPUT"
+          echo "last_release=$LAST_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "Resolved origin/main=$MAIN_SHA, last_release=$LAST_RELEASE ($RELEASE_SHA)"
+      - name: Build benchmark binaries
+        env:
+          MAIN_SHA: ${{ steps.refs.outputs.main_sha }}
+          LAST_RELEASE: ${{ steps.refs.outputs.last_release }}
+          RELEASE_SHA: ${{ steps.refs.outputs.release_sha }}
+        run: |
+          mkdir -p bench /tmp/bench-bins
+          go test -c -o /tmp/bench-bins/pr.test .
+
+          git worktree add --detach /tmp/bench-wt-main "$MAIN_SHA"
+          (cd /tmp/bench-wt-main && go test -c -o /tmp/bench-bins/main.test .)
+          git worktree remove --force /tmp/bench-wt-main
+
+          if [ -n "$RELEASE_SHA" ] && [ "$RELEASE_SHA" != "$MAIN_SHA" ]; then
+            git worktree add --detach /tmp/bench-wt-release "$RELEASE_SHA"
+            (cd /tmp/bench-wt-release && go test -c -o /tmp/bench-bins/release.test .)
+            git worktree remove --force /tmp/bench-wt-release
+          fi
+      - name: Run interleaved benchmarks (6 rounds on same runner)
+        env:
+          MAIN_SHA: ${{ steps.refs.outputs.main_sha }}
+          RELEASE_SHA: ${{ steps.refs.outputs.release_sha }}
+        run: |
+          : > bench/main.txt
+          : > bench/pr.txt
+          RUN_RELEASE=0
+          if [ -n "$RELEASE_SHA" ] && [ "$RELEASE_SHA" != "$MAIN_SHA" ]; then
+            : > bench/release.txt
+            RUN_RELEASE=1
+          fi
+          for round in 1 2 3 4 5 6; do
+            echo "=== Interleaved round $round/6 ==="
+            /tmp/bench-bins/main.test -test.run='^$' -test.bench=. -test.benchmem >> bench/main.txt
+            /tmp/bench-bins/pr.test -test.run='^$' -test.bench=. -test.benchmem >> bench/pr.txt
+            if [ "$RUN_RELEASE" = "1" ]; then
+              /tmp/bench-bins/release.test -test.run='^$' -test.bench=. -test.benchmem >> bench/release.txt
+            fi
+          done
       - name: Install benchstat
-        run: go get -u golang.org/x/perf/cmd/benchstat && go install golang.org/x/perf/cmd/benchstat
-      - name: Compare benchmarks
-        run: benchstat bench/main.txt bench/${{github.sha}}.txt | tee bench/benchstat.txt
+        run: go install golang.org/x/perf/cmd/benchstat@latest
+      - name: Compare benchmarks and enforce gate
+        env:
+          MAIN_SHA: ${{ steps.refs.outputs.main_sha }}
+          LAST_RELEASE: ${{ steps.refs.outputs.last_release }}
+          RELEASE_SHA: ${{ steps.refs.outputs.release_sha }}
+        run: |
+          benchstat bench/main.txt bench/pr.txt | tee bench/benchstat-main.txt
+          TITLE="Benchmark Gate: PR vs main"
+          if [ -n "$LAST_RELEASE" ] && [ "$RELEASE_SHA" = "$MAIN_SHA" ]; then
+            TITLE="Benchmark Gate: PR vs main (matches $LAST_RELEASE)"
+          fi
+          GATE_FAILED=0
+          go run .github/scripts/benchgate.go -title "$TITLE" -summary "$GITHUB_STEP_SUMMARY" bench/main.txt bench/pr.txt || GATE_FAILED=1
+
+          if [ -n "$RELEASE_SHA" ] && [ "$RELEASE_SHA" != "$MAIN_SHA" ]; then
+            benchstat bench/release.txt bench/pr.txt | tee bench/benchstat-release.txt
+            go run .github/scripts/benchgate.go -title "Benchmark Gate: PR vs $LAST_RELEASE" -summary "$GITHUB_STEP_SUMMARY" bench/release.txt bench/pr.txt || GATE_FAILED=1
+          fi
+          exit "$GATE_FAILED"
       - name: Store benchmark
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: benchmark-${{ github.sha }}
           path: bench
-
-
-  benchmark_main:
-    if: github.ref == 'refs/heads/main'
-    runs-on:
-      group: ARM LINUX SHARED
-      labels: arm-8core-linux
-    strategy:
-      matrix:
-        go-version: [ '1.25.7' ]
-    steps:
-      - name: Setup Go ${{ matrix.go-version }}
-        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b
-        with:
-          go-version: ${{ matrix.go-version }}
-      - name: Display Go version
-        run: go version
-      - name: Checkout main
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Install dependencies
-        run: go get .
-      - name: Build
-        run: go build -v ./...
-      - run: mkdir -p bench
-      - name: Cache main benchmark
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: bench/main.txt
-          key: main-benchmark-6
-      - name: Benchmark
-        run: go test -timeout=9999999s -bench=. -benchmem -count=6  ./... | tee bench/main.txt    
