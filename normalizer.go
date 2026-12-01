@@ -102,14 +102,13 @@ type StatementMetadata struct {
 }
 
 type metadataSet struct {
-	size          int
-	tablesSet     map[string]struct{}
-	commentsSet   map[string]struct{}
-	commandsSet   map[string]struct{}
-	proceduresSet map[string]struct{}
-	pendingName   strings.Builder
-	pendingSet    map[string]struct{}
-	pendingSlice  *[]string
+	size             int
+	tablesSet        map[string]struct{}
+	commentsSet      map[string]struct{}
+	commandsSet      map[string]struct{}
+	proceduresSet    map[string]struct{}
+	pendingName      string
+	pendingProcedure bool
 }
 
 // addMetadata adds a value to a metadata slice if it doesn't exist in the set.
@@ -127,30 +126,32 @@ func (m *metadataSet) addMetadata(value string, set map[string]struct{}, slice *
 // addIdentifierMetadata waits for a bracket-quoted component when SQL Server
 // splits a qualified name such as dbo.[users] across two tokens. Keeping the
 // tokens separate preserves normalization and obfuscation of each component.
-func (m *metadataSet) addIdentifierMetadata(value string, set map[string]struct{}, slice *[]string, lexer *Lexer) {
+func (m *metadataSet) addIdentifierMetadata(value string, set map[string]struct{}, slice *[]string, procedure bool, lexer *Lexer) {
 	if lexer.config.DBMS == DBMSSQLServer && strings.HasSuffix(value, ".") && lexer.peek() == '[' {
-		m.pendingName.WriteString(value)
-		m.pendingSet = set
-		m.pendingSlice = slice
+		m.pendingName = value
+		m.pendingProcedure = procedure
 		return
 	}
 	m.addMetadata(value, set, slice)
 }
 
-func (m *metadataSet) continueIdentifierMetadata(token *Token, lexer *Lexer) {
-	if m.pendingSlice == nil {
+func (m *metadataSet) continueIdentifierMetadata(token *Token, lexer *Lexer, statementMetadata *StatementMetadata) {
+	if m.pendingName == "" {
 		return
 	}
 	if token.Type == QUOTED_IDENT && strings.HasPrefix(token.Value, "[") {
-		m.pendingName.WriteString(trimQuotes(token))
+		m.pendingName += trimQuotes(token)
 		if strings.HasSuffix(token.Value, ".") && lexer.peek() == '[' {
 			return
 		}
 	}
-	m.addMetadata(m.pendingName.String(), m.pendingSet, m.pendingSlice)
-	m.pendingName.Reset()
-	m.pendingSet = nil
-	m.pendingSlice = nil
+	if m.pendingProcedure {
+		m.addMetadata(m.pendingName, m.proceduresSet, &statementMetadata.Procedures)
+	} else {
+		m.addMetadata(m.pendingName, m.tablesSet, &statementMetadata.Tables)
+	}
+	m.pendingName = ""
+	m.pendingProcedure = false
 }
 
 type colonContext struct {
@@ -324,7 +325,7 @@ func (n *Normalizer) shouldCollectMetadata() bool {
 }
 
 func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, ctes *map[string]bool, inTableList *bool, lexer *Lexer) {
-	meta.continueIdentifierMetadata(token, lexer)
+	meta.continueIdentifierMetadata(token, lexer, statementMetadata)
 	if n.config.CollectComments && (token.Type == COMMENT || token.Type == MULTILINE_COMMENT) {
 		comment := token.Value
 		meta.addMetadata(comment, meta.commentsSet, &statementMetadata.Comments)
@@ -359,16 +360,16 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 				*inTableList = true
 				isCTE := *ctes != nil && (*ctes)[tokenVal]
 				if !isCTE {
-					meta.addIdentifierMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables, lexer)
+					meta.addIdentifierMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables, false, lexer)
 				}
 			} else if n.config.CollectTables && *inTableList && lastValueToken.Type == PUNCTUATION && lastValueToken.Value == "," {
 				isCTE := *ctes != nil && (*ctes)[tokenVal]
 				if !isCTE {
-					meta.addIdentifierMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables, lexer)
+					meta.addIdentifierMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables, false, lexer)
 				}
 			} else if n.config.CollectProcedure && lastValueToken.Type == PROC_INDICATOR {
 				// Collect procedure names
-				meta.addIdentifierMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures, lexer)
+				meta.addIdentifierMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures, true, lexer)
 			}
 		}
 	}
