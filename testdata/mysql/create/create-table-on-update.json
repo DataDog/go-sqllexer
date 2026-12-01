@@ -1,0 +1,15 @@
+{
+    "input": "CREATE TABLE order_items (id INT PRIMARY KEY, order_id INT NOT NULL, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, quantity INT, FOREIGN KEY (order_id) REFERENCES orders (id) ON DELETE CASCADE ON UPDATE CASCADE);",
+    "outputs": [
+      {
+        "expected": "CREATE TABLE order_items ( id INT PRIMARY KEY, order_id INT NOT ?, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, quantity INT, FOREIGN KEY ( order_id ) REFERENCES orders ( id ) ON DELETE CASCADE ON UPDATE CASCADE )",
+        "statement_metadata": {
+          "size": 29,
+          "tables": ["order_items"],
+          "commands": ["CREATE", "UPDATE", "DELETE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

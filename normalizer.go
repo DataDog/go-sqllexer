@@ -297,6 +297,9 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		meta.addMetadata(comment, meta.commentsSet, &statementMetadata.Comments)
 	} else if token.Type == COMMAND || token.Type == KEYWORD {
 		*inTableList = false
+		if token.isTableIndicator && isClauseUpdate(token, lastValueToken) {
+			token.isTableIndicator = false
+		}
 		if n.config.CollectCommands && token.Type == COMMAND {
 			command := strings.ToUpper(token.Value)
 			meta.addMetadata(command, meta.commandsSet, &statementMetadata.Commands)
@@ -339,6 +342,22 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 			}
 		}
 	}
+}
+
+// isClauseUpdate reports whether an UPDATE token belongs to a clause rather than
+// starting an UPDATE statement: MySQL's ON DUPLICATE KEY UPDATE, referential
+// actions and column defaults (ON UPDATE), and row locking (FOR UPDATE). None of
+// them is followed by a table reference, so the identifiers after them must not be
+// collected as tables. FOR is not a keyword, so it is matched as an identifier too.
+func isClauseUpdate(token *Token, lastValueToken *LastValueToken) bool {
+	if lastValueToken == nil || !strings.EqualFold(token.Value, "UPDATE") {
+		return false
+	}
+	if lastValueToken.Type != KEYWORD && lastValueToken.Type != IDENT {
+		return false
+	}
+	prev := lastValueToken.Value
+	return strings.EqualFold(prev, "KEY") || strings.EqualFold(prev, "ON") || strings.EqualFold(prev, "FOR")
 }
 
 func (n *Normalizer) normalizeSQL(token *Token, lastValueToken *LastValueToken, normalizedSQLBuilder *strings.Builder, groupablePlaceholder *groupablePlaceholder, headState *headState, colonCtx *colonContext, lexerOpts ...lexerOption) {

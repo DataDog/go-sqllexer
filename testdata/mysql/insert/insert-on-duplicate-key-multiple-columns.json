@@ -1,0 +1,15 @@
+{
+    "input": "INSERT INTO inventory (sku, qty, price) VALUES ('A1', 5, 9.99) ON DUPLICATE KEY UPDATE qty = qty + 5, updated_by = 'sync', price = VALUES(price), version = version + 1;",
+    "outputs": [
+      {
+        "expected": "INSERT INTO inventory ( sku, qty, price ) VALUES ( ? ) ON DUPLICATE KEY UPDATE qty = qty + ?, updated_by = ?, price = VALUES ( price ), version = version + ?",
+        "statement_metadata": {
+          "size": 21,
+          "tables": ["inventory"],
+          "commands": ["INSERT", "UPDATE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }
