@@ -1956,3 +1956,58 @@ func TestNormalizeMixedQuoteQualifiedIdentifier(t *testing.T) {
 		assert.Equal(t, []string{`a."b".c."d-e"`}, metadata.Tables)
 	})
 }
+
+func TestNormalizerPlaceholderGroupingAndDollarFuncDBMS(t *testing.T) {
+	obf := NewObfuscator()
+	norm := NewNormalizer(WithKeepSQLAlias(false))
+
+	cases := []struct {
+		name string
+		sql  string
+		want string
+	}{
+		{
+			name: "leading paren with mixed IN list",
+			sql:  `(SELECT * FROM t WHERE id IN (1, a)) UNION (SELECT * FROM t)`,
+			want: `( SELECT * FROM t WHERE id IN ( ?, a ) ) UNION ( SELECT * FROM t )`,
+		},
+		{
+			name: "leading non-command paren with mixed list",
+			sql:  `(1, a) SELECT * FROM t`,
+			want: `SELECT * FROM t`,
+		},
+		{
+			name: "placeholder after non-placeholder argument",
+			sql:  `SELECT COALESCE(1, a, 2, 3)`,
+			want: `SELECT COALESCE ( ?, a, ?, ? )`,
+		},
+		{
+			name: "placeholder followed by binary expression",
+			sql:  `SELECT f(1, 2 + 3)`,
+			want: `SELECT f ( ?, ? + ? )`,
+		},
+		{
+			name: "aliased placeholders inside parens",
+			sql:  `SELECT (1 AS a, 2 AS b)`,
+			want: `SELECT ( ?, ? )`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _, err := ObfuscateAndNormalize(tc.sql, obf, norm)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("dollar quoted func propagates DBMS options", func(t *testing.T) {
+		got, _, err := norm.Normalize("SELECT $func$SELECT * FROM `db` . `tbl` WHERE id = 1$func$", WithDBMS(DBMSMySQL))
+		assert.NoError(t, err)
+		assert.Equal(t, "SELECT $func$SELECT * FROM db.tbl WHERE id = 1$func$", got)
+
+		gotPG, _, err := norm.Normalize(`SELECT $func$SELECT * FROM t WHERE x LIKE '%a%' ESCAPE '\' /*cmt*/ AND y = 'v'$func$`, WithDBMS(DBMSPostgres))
+		assert.NoError(t, err)
+		assert.Equal(t, `SELECT $func$SELECT * FROM t WHERE x LIKE '%a%' ESCAPE '\' AND y = 'v'$func$`, gotPG)
+	})
+}

@@ -371,21 +371,23 @@ func TestFormalVerifyExhaustiveBytes(t *testing.T) {
 }
 
 type normControlState struct {
-	readFirst       bool
-	inLeadParen     bool
-	foundLeadParen  bool
-	standaloneParen bool
-	hasCmdInLead    bool
-	parenDepth      uint8
-	hasPendingAlias bool
-	aliasParenDepth uint8
-	inCast          bool
-	groupable       bool
-	hasColon        bool
-	beforeColonType TokenType
-	inTableList     bool
-	lastTokType     TokenType
-	lastTokClass    uint8
+	readFirst          bool
+	inLeadParen        bool
+	foundLeadParen     bool
+	standaloneParen    bool
+	hasCmdInLead       bool
+	parenDepth         uint8
+	hasPendingAlias    bool
+	aliasParenDepth    uint8
+	inCast             bool
+	groupable          bool
+	skippedComma       bool
+	skippedPlaceholder bool
+	hasColon           bool
+	beforeColonType    TokenType
+	inTableList        bool
+	lastTokType        TokenType
+	lastTokClass       uint8
 }
 
 func classifyTokenValue(v string) uint8 {
@@ -472,9 +474,11 @@ func runNormalizerAndExtractState(sql string, obf *Obfuscator, norm *Normalizer)
 				parenDepth:      capUint8(hs.parenthesesDepth, 3),
 				hasPendingAlias: hs.pendingAlias != "",
 				aliasParenDepth: capUint8(hs.aliasParenDepth, 3),
-				inCast:          hs.inCastParens(),
-				groupable:       gp.groupable,
-				hasColon:        cc.hasColon,
+				inCast:             hs.inCastParens(),
+				groupable:          gp.groupable,
+				skippedComma:       gp.skippedComma,
+				skippedPlaceholder: gp.skippedPlaceholder,
+				hasColon:           cc.hasColon,
 				beforeColonType: cc.tokenTypeBeforeColon,
 				inTableList:     inTableList,
 			}
@@ -535,6 +539,12 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 			maxDepthReached    int
 			metaSizeCount      int
 			metaSizeEx         string
+			strayCommaCount    int
+			strayCommaEx       string
+			danglingCommaCount int
+			danglingCommaEx    string
+			mergedArgCount     int
+			mergedArgEx        string
 		)
 
 		for head := 0; head < len(queue) && len(visited) < maxStates; head++ {
@@ -565,6 +575,27 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 					}
 				}
 
+				if !hasTopLevelComma(nextSeq) && strings.HasPrefix(gotNoMeta, ",") {
+					strayCommaCount++
+					if strayCommaEx == "" {
+						strayCommaEx = fmt.Sprintf("depth=%d input=%q -> output=%q", len(nextSeq), sql, gotNoMeta)
+					}
+				}
+
+				if !strings.Contains(sql, ", )") && !strings.Contains(sql, "AS )") && !strings.Contains(sql, ", AS") && strings.Contains(gotNoMeta, ", )") {
+					danglingCommaCount++
+					if danglingCommaEx == "" {
+						danglingCommaEx = fmt.Sprintf("depth=%d input=%q -> output=%q", len(nextSeq), sql, gotNoMeta)
+					}
+				}
+
+				if strings.Contains(sql, ", 1 + 1") && !strings.Contains(gotNoMeta, ",") && strings.Contains(gotNoMeta, "? + ?") {
+					mergedArgCount++
+					if mergedArgEx == "" {
+						mergedArgEx = fmt.Sprintf("depth=%d input=%q -> output=%q", len(nextSeq), sql, gotNoMeta)
+					}
+				}
+
 				key := bfsStateKey{
 					noMeta:  stNoMeta,
 					allMeta: stAllMeta,
@@ -582,6 +613,41 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 
 		if metaSizeCount > 0 {
 			t.Errorf("BFS metadata accounting violated %d times; shortest counterexample: %s", metaSizeCount, metaSizeEx)
+		}
+		if strayCommaCount > 0 {
+			t.Errorf("BFS buffer routing violated %d times; shortest counterexample: %s", strayCommaCount, strayCommaEx)
+		}
+		if danglingCommaCount > 0 {
+			t.Errorf("BFS placeholder grouping invented ', )' %d times; shortest counterexample: %s", danglingCommaCount, danglingCommaEx)
+		}
+		if mergedArgCount > 0 {
+			t.Errorf("BFS placeholder grouping merged separate args %d times; shortest counterexample: %s", mergedArgCount, mergedArgEx)
+		}
+	})
+
+	t.Run("DollarFuncDBMSHomomorphism", func(t *testing.T) {
+		norm := NewNormalizer()
+		cases := []struct {
+			dbms DBMSType
+			body string
+		}{
+			{DBMSPostgres, `SELECT * FROM t WHERE x LIKE '%a%' ESCAPE '\' /*cmt*/ AND y = 'v'`},
+			{DBMSMySQL, "SELECT * FROM `db` . `tbl` WHERE id = 1"},
+		}
+		for _, tc := range cases {
+			innerWant, _, err := norm.Normalize(tc.body, WithDBMS(tc.dbms))
+			if err != nil {
+				t.Fatalf("dbms=%s inner err: %v", dbmsLabel(tc.dbms), err)
+			}
+			wrapped := "SELECT $func$" + tc.body + "$func$"
+			got, _, err := norm.Normalize(wrapped, WithDBMS(tc.dbms))
+			if err != nil {
+				t.Fatalf("dbms=%s wrapped err: %v", dbmsLabel(tc.dbms), err)
+			}
+			want := "SELECT $func$" + innerWant + "$func$"
+			if got != want {
+				t.Errorf("dbms=%s: got=%q want=%q", dbmsLabel(tc.dbms), got, want)
+			}
 		}
 	})
 
@@ -611,6 +677,25 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 			t.Errorf("CAST at depth 63 lost 'AS integer': %q", got63)
 		}
 	})
+}
+
+func hasTopLevelComma(seq []string) bool {
+	depth := 0
+	for _, tok := range seq {
+		switch tok {
+		case "(":
+			depth++
+		case ")":
+			if depth > 0 {
+				depth--
+			}
+		case ",":
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func checkMetadataAccounting(meta *StatementMetadata) error {
