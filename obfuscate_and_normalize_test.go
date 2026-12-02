@@ -1,6 +1,7 @@
 package sqllexer
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -686,4 +687,126 @@ func TestObfuscateAndNormalizeDoesNotPinLargeBackingArrays(t *testing.T) {
 		sql, metadata, err := ObfuscateAndNormalize(input, obfuscator, normalizer)
 		return BackingArrayTestResult{SQL: sql, Metadata: metadata}, err
 	})
+}
+
+func TestConcurrentSharedObfuscatorAndNormalizer(t *testing.T) {
+	obf := NewObfuscator(
+		WithReplaceDigits(true),
+		WithReplaceBoolean(true),
+		WithReplaceNull(true),
+		WithReplacePositionalParameter(true),
+		WithKeepISPredicate(true),
+		WithDollarQuotedFunc(true),
+	)
+	norm := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithCollectProcedures(true),
+	)
+	dialects := []DBMSType{"", DBMSPostgres, DBMSMySQL, DBMSSQLServer, DBMSOracle, DBMSDB2, DBMSSnowflake}
+	queries := []string{
+		`SELECT * FROM users123 WHERE id = 1 AND active IS TRUE AND name = 'alice'`,
+		`/*dd='1'*/ WITH c AS MATERIALIZED (SELECT CAST(x AS int) FROM t) SELECT * FROM c`,
+		`SELECT $func$SELECT * FROM t WHERE a = 'x'$func$, EXTRACT(epoch FROM ts) FROM events`,
+		`SELECT [a] FROM [dbo].[tbl] WHERE id = @p1`,
+		"SELECT * FROM `db` . `tbl` WHERE s = \"val\"",
+		`SELECT * FROM tbl WHERE s = q'[it's]' AND id = :p1`,
+	}
+
+	type ref struct {
+		obf, norm, both string
+	}
+	refs := make([][]ref, len(dialects))
+	for di, dbms := range dialects {
+		refs[di] = make([]ref, len(queries))
+		for qi, q := range queries {
+			o := obf.Obfuscate(q, WithDBMS(dbms))
+			n, _, err1 := norm.Normalize(q, WithDBMS(dbms))
+			on, _, err2 := ObfuscateAndNormalize(q, obf, norm, WithDBMS(dbms))
+			assert.NoError(t, err1)
+			assert.NoError(t, err2)
+			refs[di][qi] = ref{o, n, on}
+		}
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan string, 16)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for iter := 0; iter < 50; iter++ {
+				di := (id + iter) % len(dialects)
+				qi := (id*3 + iter) % len(queries)
+				dbms := dialects[di]
+				q := queries[qi]
+				want := refs[di][qi]
+				if got := obf.Obfuscate(q, WithDBMS(dbms)); got != want.obf {
+					select {
+					case errCh <- got + " != " + want.obf:
+					default:
+					}
+					return
+				}
+				if got, _, err := norm.Normalize(q, WithDBMS(dbms)); err != nil || got != want.norm {
+					select {
+					case errCh <- got + " != " + want.norm:
+					default:
+					}
+					return
+				}
+				if got, _, err := ObfuscateAndNormalize(q, obf, norm, WithDBMS(dbms)); err != nil || got != want.both {
+					select {
+					case errCh <- got + " != " + want.both:
+					default:
+					}
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Error(msg)
+	}
+}
+
+func TestOTelRedactionToDatadogAgentComposition(t *testing.T) {
+	otelObf := NewObfuscator(
+		WithReplaceDigits(true),
+		WithDollarQuotedFunc(true),
+	)
+	ddObf := NewObfuscator(
+		WithReplaceDigits(true),
+		WithDollarQuotedFunc(true),
+		WithReplaceBoolean(true),
+		WithReplaceNull(true),
+		WithReplacePositionalParameter(true),
+	)
+	ddNorm := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithKeepSQLAlias(false),
+	)
+	dialects := []DBMSType{"", DBMSPostgres, DBMSMySQL, DBMSSQLServer, DBMSOracle, DBMSDB2, DBMSSnowflake}
+	queries := []string{
+		`SELECT * FROM users123 WHERE id = 42 AND name = 'alice' AND active = TRUE`,
+		`SELECT a AS "col1" FROM t WHERE x IN (1, 2, 3)`,
+		`SELECT EXTRACT(epoch FROM created_at) FROM events WHERE id = 7`,
+		`SELECT CAST(x AS integer) AS y FROM orders_2026 WHERE total > 100.50`,
+		`SELECT $func$SELECT * FROM tbl WHERE id = 1$func$ FROM users`,
+	}
+	for _, dbms := range dialects {
+		for _, q := range queries {
+			direct, _, err1 := ObfuscateAndNormalize(q, ddObf, ddNorm, WithDBMS(dbms))
+			otelStep := otelObf.Obfuscate(q, WithDBMS(dbms))
+			twoHop, _, err2 := ObfuscateAndNormalize(otelStep, ddObf, ddNorm, WithDBMS(dbms))
+			assert.NoError(t, err1)
+			assert.NoError(t, err2)
+			assert.Equal(t, direct, twoHop)
+		}
+	}
 }
