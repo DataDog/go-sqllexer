@@ -468,7 +468,7 @@ func isIdentifier(ch rune) bool {
 // isUnquotedIdentifier checks if a rune is an identifier character other than
 // a double quote
 func isUnquotedIdentifier(ch rune) bool {
-	return ch == '.' || ch == '?' || ch == '$' || ch == '#' || ch == '/' || ch == '@' || ch == '!' || isLetter(ch) || isDigit(ch)
+	return ch == '.' || ch == '?' || ch == '$' || ch == '#' || ch == '@' || ch == '!' || isLetter(ch) || isDigit(ch)
 }
 
 // isValueToken checks if a token is a value token

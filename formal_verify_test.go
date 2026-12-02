@@ -1030,6 +1030,8 @@ func TestFormalVerifyTokenComposition(t *testing.T) {
 		{name: "boolean", text: "TRUE", wantType: BOOLEAN, isWord: true, secret: "TRUE"},
 		{name: "null", text: "NULL", wantType: NULL, isWord: true, secret: "NULL"},
 		{name: "ident", text: "col", wantType: IDENT, isWord: true},
+		{name: "mysql_intro_utf8", text: "_utf8", wantType: IDENT, dialects: []DBMSType{DBMSMySQL}, isWord: true},
+		{name: "mysql_intro_n", text: "N", wantType: IDENT, dialects: []DBMSType{DBMSMySQL}, isWord: true},
 		{name: "dquote_ident", text: `"tbl"`, wantType: QUOTED_IDENT, dialects: []DBMSType{"", DBMSPostgres, DBMSSQLServer, DBMSOracle, DBMSDB2, DBMSSnowflake}},
 		{name: "backtick_ident", text: "`tbl`", wantType: QUOTED_IDENT, dialects: []DBMSType{DBMSMySQL}},
 		{name: "bracket_ident", text: `[tbl]`, wantType: QUOTED_IDENT, dialects: []DBMSType{DBMSSQLServer}},
@@ -1038,12 +1040,14 @@ func TestFormalVerifyTokenComposition(t *testing.T) {
 		{name: "pg_dollar_str", text: `$$SECRET99$$`, wantType: DOLLAR_QUOTED_STRING, dialects: []DBMSType{DBMSPostgres}, isStr: true, secret: "SECRET99"},
 		{name: "oracle_q_str", text: `q'[SECRET99]'`, wantType: STRING, dialects: []DBMSType{DBMSOracle}, isWord: true, isStr: true, secret: "SECRET99"},
 		{name: "decimal", text: "987654", wantType: NUMBER, isNum: true, secret: "987654"},
+		{name: "leading_zero_sci", text: "01e987654", wantType: NUMBER, isNum: true, secret: "987654"},
 		{name: "hex", text: "0x987654", wantType: NUMBER, isNum: true, secret: "987654"},
 		{name: "binary", text: "0b101101", wantType: NUMBER, isNum: true, secret: "101101"},
 		{name: "octal", text: "0o765432", wantType: NUMBER, isNum: true, secret: "765432"},
 		{name: "op_eq", text: "=", wantType: OPERATOR, isOp: true},
 		{name: "op_gt", text: ">", wantType: OPERATOR, isOp: true},
 		{name: "op_plus", text: "+", wantType: OPERATOR, isOp: true},
+		{name: "op_div", text: "/", wantType: OPERATOR, isOp: true},
 		{name: "lparen", text: "(", wantType: PUNCTUATION},
 		{name: "rparen", text: ")", wantType: PUNCTUATION},
 		{name: "comma", text: ",", wantType: PUNCTUATION},
@@ -1072,7 +1076,10 @@ func TestFormalVerifyTokenComposition(t *testing.T) {
 		if a.isWord && b.name == "lparen" && a.wantType == IDENT {
 			return true
 		}
-		if a.wantType == IDENT && (b.name == "dquote_ident" || b.name == "mysql_dquote_str" || b.name == "pg_dollar_str") {
+		if a.wantType == IDENT && (b.name == "dquote_ident" || b.name == "pg_dollar_str") {
+			return true
+		}
+		if a.wantType == IDENT && b.name == "mysql_dquote_str" && a.name != "mysql_intro_utf8" && a.name != "mysql_intro_n" {
 			return true
 		}
 		if a.isNum && (b.isNum || b.isWord) {

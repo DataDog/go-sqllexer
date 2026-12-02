@@ -345,6 +345,9 @@ func (s *Lexer) scanOctalNumber() *Token {
 	for isOctalDigit(ch) || (ch == '_' && isOctalDigit(s.lookAhead(1))) {
 		ch = s.next()
 	}
+	if isDigit(ch) || ch == '.' || isExpontent(ch) {
+		return s.scanDecimalNumber(ch)
+	}
 	return s.emit(NUMBER)
 }
 
@@ -562,8 +565,9 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 // Outside MySQL, a double quote right after a dot opens a quoted component,
 // e.g. schema."table-name", which may contain any character.
 func (s *Lexer) scanIdentifierRest(ch rune) rune {
+	isSnowflakeStage := s.config.DBMS == DBMSSnowflake && s.start < len(s.src) && s.src[s.start] == '@'
 	for {
-		for isUnquotedIdentifier(ch) {
+		for isUnquotedIdentifier(ch) || (isSnowflakeStage && ch == '/') {
 			if ch == '/' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '*' {
 				return ch
 			}
@@ -576,12 +580,34 @@ func (s *Lexer) scanIdentifierRest(ch rune) rune {
 		if ch != '"' {
 			return ch
 		}
+		if s.config.DBMS == DBMSMySQL && s.cursor+1 < len(s.src) && s.isMySQLStringPrefix() {
+			return ch
+		}
 		if s.cursor > 0 && s.src[s.cursor-1] == '.' && s.config.DBMS != DBMSMySQL && s.skipQuotedIdentifierPart() {
 			ch = s.peek()
 		} else {
 			ch = s.next()
 		}
 	}
+}
+
+// isMySQLStringPrefix reports whether the word just scanned is a MySQL string
+// literal introducer such as _utf8mb4"...", N"...", X"...", or b"...".
+func (s *Lexer) isMySQLStringPrefix() bool {
+	word := s.src[s.start:s.cursor]
+	if len(word) == 0 {
+		return false
+	}
+	if word[0] == '_' {
+		return true
+	}
+	if len(word) == 1 {
+		switch word[0] {
+		case 'N', 'n', 'X', 'x', 'B', 'b':
+			return true
+		}
+	}
+	return false
 }
 
 // skipQuotedIdentifierPart advances past the "..." part that starts at the
