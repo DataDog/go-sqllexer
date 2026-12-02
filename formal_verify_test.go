@@ -1009,3 +1009,176 @@ func TestFormalVerifyPipelineLaws(t *testing.T) {
 		}
 	})
 }
+
+func TestFormalVerifyTokenComposition(t *testing.T) {
+	type tokenClass struct {
+		name     string
+		text     string
+		wantType TokenType
+		dialects []DBMSType
+		isWord   bool
+		isOp     bool
+		isNum    bool
+		isStr    bool
+		isCmt    bool
+		secret   string
+	}
+
+	classes := []tokenClass{
+		{name: "command", text: "SELECT", wantType: COMMAND, isWord: true},
+		{name: "keyword", text: "FROM", wantType: KEYWORD, isWord: true},
+		{name: "boolean", text: "TRUE", wantType: BOOLEAN, isWord: true, secret: "TRUE"},
+		{name: "null", text: "NULL", wantType: NULL, isWord: true, secret: "NULL"},
+		{name: "ident", text: "col", wantType: IDENT, isWord: true},
+		{name: "dquote_ident", text: `"tbl"`, wantType: QUOTED_IDENT, dialects: []DBMSType{"", DBMSPostgres, DBMSSQLServer, DBMSOracle, DBMSDB2, DBMSSnowflake}},
+		{name: "backtick_ident", text: "`tbl`", wantType: QUOTED_IDENT, dialects: []DBMSType{DBMSMySQL}},
+		{name: "bracket_ident", text: `[tbl]`, wantType: QUOTED_IDENT, dialects: []DBMSType{DBMSSQLServer}},
+		{name: "single_str", text: `'SECRET99'`, wantType: STRING, isStr: true, secret: "SECRET99"},
+		{name: "mysql_dquote_str", text: `"SECRET99"`, wantType: STRING, dialects: []DBMSType{DBMSMySQL}, isStr: true, secret: "SECRET99"},
+		{name: "pg_dollar_str", text: `$$SECRET99$$`, wantType: DOLLAR_QUOTED_STRING, dialects: []DBMSType{DBMSPostgres}, isStr: true, secret: "SECRET99"},
+		{name: "oracle_q_str", text: `q'[SECRET99]'`, wantType: STRING, dialects: []DBMSType{DBMSOracle}, isWord: true, isStr: true, secret: "SECRET99"},
+		{name: "decimal", text: "987654", wantType: NUMBER, isNum: true, secret: "987654"},
+		{name: "hex", text: "0x987654", wantType: NUMBER, isNum: true, secret: "987654"},
+		{name: "binary", text: "0b101101", wantType: NUMBER, isNum: true, secret: "101101"},
+		{name: "octal", text: "0o765432", wantType: NUMBER, isNum: true, secret: "765432"},
+		{name: "op_eq", text: "=", wantType: OPERATOR, isOp: true},
+		{name: "op_gt", text: ">", wantType: OPERATOR, isOp: true},
+		{name: "op_plus", text: "+", wantType: OPERATOR, isOp: true},
+		{name: "lparen", text: "(", wantType: PUNCTUATION},
+		{name: "rparen", text: ")", wantType: PUNCTUATION},
+		{name: "comma", text: ",", wantType: PUNCTUATION},
+		{name: "semicolon", text: ";", wantType: PUNCTUATION},
+		{name: "multiline_cmt", text: "/*CMT99*/", wantType: MULTILINE_COMMENT, isCmt: true, secret: "CMT99"},
+		{name: "line_cmt", text: "--CMT99\n", wantType: COMMENT, isCmt: true, secret: "CMT99"},
+		{name: "mysql_hash_cmt", text: "#CMT99\n", wantType: COMMENT, dialects: []DBMSType{DBMSMySQL}, isCmt: true, secret: "CMT99"},
+	}
+
+	allowed := func(ds []DBMSType, d DBMSType) bool {
+		if len(ds) == 0 {
+			return true
+		}
+		for _, x := range ds {
+			if x == d {
+				return true
+			}
+		}
+		return false
+	}
+
+	mayMerge := func(a, b tokenClass, dbms DBMSType) bool {
+		if a.isWord && (b.isWord || b.isNum) {
+			return true
+		}
+		if a.isWord && b.name == "lparen" && a.wantType == IDENT {
+			return true
+		}
+		if a.wantType == IDENT && (b.name == "dquote_ident" || b.name == "mysql_dquote_str" || b.name == "pg_dollar_str") {
+			return true
+		}
+		if a.isNum && (b.isNum || b.isWord) {
+			return true
+		}
+		if a.isOp && b.isOp {
+			return true
+		}
+		if a.name == "single_str" && b.name == "single_str" {
+			return true
+		}
+		if a.name == "mysql_dquote_str" && b.name == "mysql_dquote_str" {
+			return true
+		}
+		if a.name == "dquote_ident" && b.name == "dquote_ident" {
+			return true
+		}
+		if a.name == "oracle_q_str" && (b.isWord || b.isNum) {
+			return false
+		}
+		if a.name == "op_plus" && b.isNum {
+			return true
+		}
+		return false
+	}
+
+	obf := NewObfuscator(WithReplaceBoolean(true), WithReplaceNull(true))
+	norm := NewNormalizer(WithCollectComments(true))
+
+	t.Run("AdjacentTokenPairLaw", func(t *testing.T) {
+		var fails []string
+		for _, dbms := range allDBMS {
+			for _, a := range classes {
+				if !allowed(a.dialects, dbms) {
+					continue
+				}
+				for _, b := range classes {
+					if !allowed(b.dialects, dbms) || mayMerge(a, b, dbms) {
+						continue
+					}
+					pair := a.text + b.text
+					toksA, _, errA := scanAll(a.text, dbms)
+					toksB, _, errB := scanAll(b.text, dbms)
+					toksAB, _, errAB := scanAll(pair, dbms)
+					if errA != nil || errB != nil || errAB != nil {
+						fails = append(fails, fmt.Sprintf("[dbms=%s %s+%s] scan err: %v %v %v", dbmsLabel(dbms), a.name, b.name, errA, errB, errAB))
+						continue
+					}
+					wantLen := len(toksA) + len(toksB)
+					matched := len(toksAB) == wantLen
+					if matched {
+						for i, w := range toksA {
+							if toksAB[i].Type != w.Type || toksAB[i].Value != w.Value {
+								matched = false
+								break
+							}
+						}
+					}
+					if matched {
+						for i, w := range toksB {
+							g := toksAB[len(toksA)+i]
+							if g.Type != w.Type || g.Value != w.Value {
+								matched = false
+								break
+							}
+						}
+					}
+					if !matched {
+						fails = append(fails, fmt.Sprintf("[dbms=%s %s+%s] %q: Scan(A+B)=%d toks != Scan(A)++Scan(B)=%d toks",
+							dbmsLabel(dbms), a.name, b.name, pair, len(toksAB), wantLen))
+						continue
+					}
+					if b.secret != "" && !b.isCmt {
+						gotObf := obf.Obfuscate(pair, WithDBMS(dbms))
+						if strings.Contains(gotObf, b.secret) {
+							fails = append(fails, fmt.Sprintf("[dbms=%s %s+%s] Obfuscate(%q) leaked %q -> %q",
+								dbmsLabel(dbms), a.name, b.name, pair, b.secret, gotObf))
+						}
+					}
+					if b.isCmt {
+						gotNorm, meta, err := norm.Normalize(pair, WithDBMS(dbms))
+						if err != nil || strings.Contains(gotNorm, b.secret) || len(meta.Comments) == 0 {
+							fails = append(fails, fmt.Sprintf("[dbms=%s %s+%s] Normalize(%q) failed comment strip: out=%q comments=%v err=%v",
+								dbmsLabel(dbms), a.name, b.name, pair, gotNorm, meta.Comments, err))
+						}
+					}
+				}
+			}
+		}
+		if len(fails) > 0 {
+			t.Errorf("Token composition law failed on %d pairs (showing up to 10):\n  %s",
+				len(fails), strings.Join(fails[:min(10, len(fails))], "\n  "))
+		}
+	})
+
+	t.Run("NestedMultilineCommentDepthLaw", func(t *testing.T) {
+		obfPlain := NewObfuscator()
+		for _, dbms := range []DBMSType{DBMSPostgres, DBMSSQLServer, DBMSDB2} {
+			for depth := 1; depth <= 4; depth++ {
+				cmt := strings.Repeat("/* ", depth) + "inner" + strings.Repeat(" ' */", depth)
+				sql := "SELECT " + cmt + " 'SECRET99'"
+				gotObf := obfPlain.Obfuscate(sql, WithDBMS(dbms))
+				if strings.Contains(gotObf, "SECRET99") {
+					t.Errorf("dbms=%s depth=%d leaked SECRET99: %q -> %q", dbmsLabel(dbms), depth, sql, gotObf)
+				}
+			}
+		}
+	})
+}

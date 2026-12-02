@@ -754,3 +754,25 @@ func TestObfuscateTruncatedMixedQuoteIdentifier(t *testing.T) {
 		assert.Equal(t, `s."t-?"`, got)
 	})
 }
+
+func TestObfuscateCommentAndKeywordBoundaries(t *testing.T) {
+	t.Run("operator before comment with apostrophe does not leak string", func(t *testing.T) {
+		obf := NewObfuscator()
+		assert.Equal(t, "SELECT * FROM t WHERE col=/*don't*/?", obf.Obfuscate("SELECT * FROM t WHERE col=/*don't*/'hunter2'"))
+		assert.Equal(t, "SELECT * FROM t WHERE col=--don't\n?", obf.Obfuscate("SELECT * FROM t WHERE col=--don't\n'hunter2'"))
+	})
+
+	t.Run("nested multiline comment does not leak trailing string", func(t *testing.T) {
+		obf := NewObfuscator()
+		for _, dbms := range []DBMSType{DBMSPostgres, DBMSSQLServer, DBMSDB2} {
+			got := obf.Obfuscate("SELECT /* outer /* inner */ ' */ 'hunter2'", WithDBMS(dbms))
+			assert.Equal(t, "SELECT /* outer /* inner */ ' */ ?", got, string(dbms))
+		}
+	})
+
+	t.Run("boolean and null before operator are obfuscated", func(t *testing.T) {
+		obf := NewObfuscator(WithReplaceBoolean(true), WithReplaceNull(true))
+		assert.Equal(t, "SELECT ?=x, ?=y, ?=z", obf.Obfuscate("SELECT TRUE=x, FALSE=y, NULL=z"))
+		assert.Equal(t, "SELECT?", obf.Obfuscate("SELECT$$hunter2$$", WithDBMS(DBMSPostgres)))
+	})
+}

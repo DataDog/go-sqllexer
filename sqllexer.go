@@ -525,8 +525,14 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 		}
 	}
 
-	// If we found a complete keyword and next char is whitespace
-	if node.isEnd && (isPunctuation(ch) || isSpace(ch) || isMultiLineComment(ch, s.lookAhead(1)) || isEOF(ch)) {
+	// If we found a complete keyword and next char is a non-identifier boundary
+	if node.isEnd && (isPunctuation(ch) || isSpace(ch) || isEOF(ch) ||
+		isSingleQuote(ch) || isDoubleQuote(ch) ||
+		(ch == '`' && s.config.DBMS == DBMSMySQL) ||
+		(ch == '$' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '$') ||
+		isMultiLineComment(ch, s.lookAhead(1)) ||
+		(isOperator(ch) && !isUnquotedIdentifier(ch)) ||
+		(ch == '#' && s.config.DBMS == DBMSMySQL)) {
 		s.cursor = pos + 1 // Include the last matched character
 		s.isTableIndicator = node.isTableIndicator
 		return s.emit(node.tokenType)
@@ -558,6 +564,12 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 func (s *Lexer) scanIdentifierRest(ch rune) rune {
 	for {
 		for isUnquotedIdentifier(ch) {
+			if ch == '/' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '*' {
+				return ch
+			}
+			if ch == '#' && s.config.DBMS == DBMSMySQL {
+				return ch
+			}
 			s.hasDigits = s.hasDigits || isDigit(ch)
 			ch = s.nextBy(utf8.RuneLen(ch))
 		}
@@ -853,7 +865,19 @@ func (s *Lexer) scanOperator(lastCh rune) *Token {
 		}
 	}
 
-	for isOperator(ch) && !(lastCh == '=' && (ch == '?' || ch == '@')) {
+	for isOperator(ch) {
+		if lastCh == '=' && (ch == '?' || ch == '@') {
+			break
+		}
+		if ch == '/' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '*' {
+			break
+		}
+		if ch == '-' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '-' {
+			break
+		}
+		if ch == '#' && s.config.DBMS == DBMSMySQL {
+			break
+		}
 		// hack: we don't want to treat "=?" as an single operator
 		lastCh = ch
 		ch = s.next()
@@ -884,10 +908,21 @@ func (s *Lexer) scanSingleLineComment(ch rune) *Token {
 func (s *Lexer) scanMultiLineComment() *Token {
 	s.start = s.cursor
 	ch := s.nextBy(2) // consume the opening slash and asterisk
+	nested := s.config.DBMS == DBMSPostgres || s.config.DBMS == DBMSSQLServer || s.config.DBMS == DBMSDB2
+	depth := 1
 	for {
-		if ch == '*' && s.lookAhead(1) == '/' {
-			s.nextBy(2) // consume the closing asterisk and slash
-			break
+		if ch == '*' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '/' {
+			ch = s.nextBy(2) // consume the closing asterisk and slash
+			depth--
+			if depth == 0 {
+				break
+			}
+			continue
+		}
+		if nested && ch == '/' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '*' {
+			ch = s.nextBy(2)
+			depth++
+			continue
 		}
 		if isEOF(ch) {
 			// encountered EOF before closing comment

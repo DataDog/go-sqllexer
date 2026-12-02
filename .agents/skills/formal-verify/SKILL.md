@@ -48,6 +48,7 @@ Run a single check:
 
 ```sh
 	go test -tags=formalverify -v -run '^TestFormalVerifyExhaustiveBytes$' .
+	go test -tags=formalverify -v -run '^TestFormalVerifyTokenComposition$' .
 	go test -tags=formalverify -v -run '^TestFormalVerifyNormalizerBFS$' .
 	go test -tags=formalverify -v -run '^TestFormalVerifyISPredicateOracle$' .
 	go test -tags=formalverify -v -run '^TestFormalVerifyPipelineLaws$' .
@@ -61,6 +62,7 @@ Normal `go test ./...` does not compile `formal_verify_test.go`. Concurrency and
 2. `TestFormalVerifyNormalizerBFS` runs an explicit-state BFS explorer over `Normalizer`'s real internal control state (`headState`, `groupablePlaceholder`, `colonCtx`, `castParens`, `pendingAlias`, `inTableList`, `lastValueToken`, output tail) to fixpoint up to depth 10 (2,133 states, 23,287 transitions), verifying `StatementMetadata.Size` accounting and `castParens` nesting across depths 61 to 70.
 3. `TestFormalVerifyISPredicateOracle` checks all 37,448 length 1 to 5 PostgreSQL token sequences against an independent 3-state specification oracle and checks that non-PostgreSQL dialects ignore `WithKeepISPredicate(true)`.
 4. `TestFormalVerifyPipelineLaws` verifies universal laws (lexer soundness, obfuscate idempotence, metadata-collection purity, metadata accounting, balanced delimiter conservation, backing-array non-pinning, and prefix truncation safety) across all 373 `testdata/` queries plus every-byte-offset secret non-leakage on 19 multi-dialect queries.
+5. `TestFormalVerifyTokenComposition` checks the algebraic law `Scan(A + B) == Scan(A) ++ Scan(B)`, literal non-leakage, and comment stripping across the Cartesian product of canonical SQL token classes and all 7 DBMS modes, plus nested multiline comment depth invariance for PostgreSQL, SQL Server, and IBM Db2.
 
 ## Triage failures
 
