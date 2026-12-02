@@ -129,7 +129,15 @@ type colonContext struct {
 }
 
 type groupablePlaceholder struct {
-	groupable bool
+	groupable          bool
+	skippedComma       bool
+	skippedPlaceholder bool
+}
+
+func (g *groupablePlaceholder) reset() {
+	g.groupable = false
+	g.skippedComma = false
+	g.skippedPlaceholder = false
 }
 
 type headState struct {
@@ -381,7 +389,7 @@ func (n *Normalizer) normalizeSQL(token *Token, lastValueToken *LastValueToken, 
 			// if the token is a dollar quoted function and it is not obfuscated,
 			// we need to recusively normalize the content of the dollar quoted function
 			quotedFunc := token.Value[6 : len(token.Value)-6] // remove the $func$ prefix and suffix
-			normalizedQuotedFunc, _, err := n.Normalize(quotedFunc)
+			normalizedQuotedFunc, _, err := n.Normalize(quotedFunc, lexerOpts...)
 			if err == nil {
 				// replace the content of the dollar quoted function with the normalized content
 				// if there is an error, we just keep the original content
@@ -414,6 +422,7 @@ func (n *Normalizer) normalizeSQL(token *Token, lastValueToken *LastValueToken, 
 
 			// discard SQL alias
 			if token.Type == ALIAS_INDICATOR {
+				groupablePlaceholder.reset()
 				return
 			}
 
@@ -435,7 +444,7 @@ func (n *Normalizer) normalizeSQL(token *Token, lastValueToken *LastValueToken, 
 		}
 
 		// group consecutive obfuscated values into single placeholder
-		if n.isObfuscatedValueGroupable(token, lastValueToken, groupablePlaceholder, normalizedSQLBuilder) {
+		if n.isObfuscatedValueGroupable(token, lastValueToken, groupablePlaceholder, headState.outputBuilder(normalizedSQLBuilder)) {
 			// return the token but not write it to the normalizedSQLBuilder
 			return
 		}
@@ -518,26 +527,39 @@ func (n *Normalizer) isObfuscatedValueGroupable(token *Token, lastValueToken *La
 			// we know it's the start of groupable placeholders
 			// we don't return here because we still need to write the first placeholder
 			groupablePlaceholder.groupable = true
+			groupablePlaceholder.skippedComma = false
+			groupablePlaceholder.skippedPlaceholder = false
+			return false
 		} else if lastValueToken.Value == "," && groupablePlaceholder.groupable {
+			groupablePlaceholder.skippedPlaceholder = true
 			return true
 		}
 	}
 
 	if lastValueToken != nil && (lastValueToken.Value == NumberPlaceholder || lastValueToken.Value == StringPlaceholder) && token.Value == "," && groupablePlaceholder.groupable {
+		groupablePlaceholder.skippedComma = true
 		return true
 	}
 
 	if groupablePlaceholder.groupable && (token.Value == ")" || token.Value == "]") {
 		// end of groupable placeholders
-		groupablePlaceholder.groupable = false
+		groupablePlaceholder.reset()
 		return false
 	}
 
-	if groupablePlaceholder.groupable && token.Value != NumberPlaceholder && token.Value != StringPlaceholder && lastValueToken != nil && lastValueToken.Value == "," {
-		// This is a tricky edge case. If we are inside a groupbale block, and the current token is not a placeholder,
-		// we not only want to write the current token to the normalizedSQLBuilder, but also write the last comma that we skipped.
-		// For example, (?, ARRAY[?, ?, ?]) should be normalized as (?, ARRAY[?])
-		normalizedSQLBuilder.WriteString(lastValueToken.Value)
+	if groupablePlaceholder.groupable {
+		if lastValueToken != nil && lastValueToken.Value == "," && groupablePlaceholder.skippedComma {
+			// If we are inside a groupable block and the current token is not a placeholder,
+			// write the last comma that we skipped before leaving the groupable state.
+			// For example, (?, ARRAY[?, ?, ?]) should be normalized as (?, ARRAY[?]).
+			normalizedSQLBuilder.WriteString(lastValueToken.Value)
+		} else if groupablePlaceholder.skippedPlaceholder {
+			// A skipped placeholder is the left operand of a larger expression, e.g. f(1, 2 + 3).
+			// Flush ", ?" so the expression keeps both the separator and its left operand.
+			normalizedSQLBuilder.WriteString(", ")
+			normalizedSQLBuilder.WriteString(StringPlaceholder)
+		}
+		groupablePlaceholder.reset()
 		return false
 	}
 
