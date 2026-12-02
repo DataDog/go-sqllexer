@@ -168,6 +168,7 @@ func (o *Obfuscator) ObfuscateTokenValue(token *Token, lastValueToken *LastValue
 	case IDENT, QUOTED_IDENT:
 		if o.config.ReplaceDigits && token.hasDigits {
 			token.Value = replaceDigits(token, NumberPlaceholder)
+			token.isSimpleIdentifier = false
 		}
 	}
 }
