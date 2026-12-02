@@ -190,11 +190,15 @@ func (s *Lexer) Scan() *Token {
 			return s.scanDoubleQuotedIdentifier('[')
 		}
 		return s.scanPunctuation()
-	case isEOF(ch):
+	case s.atEOF():
 		return s.emit(EOF)
 	default:
 		return s.scanUnknown()
 	}
+}
+
+func (s *Lexer) atEOF() bool {
+	return s.cursor >= len(s.src)
 }
 
 // lookAhead returns the rune n positions ahead of the cursor.
@@ -222,6 +226,7 @@ func (s *Lexer) peek() rune {
 func (s *Lexer) nextBy(n int) rune {
 	// advance the cursor by n and return the rune at the cursor position
 	if s.cursor+n > len(s.src) {
+		s.cursor = len(s.src)
 		return 0
 	}
 	s.cursor += n
@@ -359,7 +364,7 @@ func (s *Lexer) scanStringWithDelimiter(delimiter rune) *Token {
 
 	ch := s.next() // consume opening quote
 
-	for ; !isEOF(ch); ch = s.next() {
+	for ; !s.atEOF(); ch = s.next() {
 		if escaped {
 			escaped = false
 			escapedQuote = ch == delimiter
@@ -458,7 +463,8 @@ func (s *Lexer) scanOracleQuotedString() *Token {
 	case '(':
 		closingDelimiter = ')'
 	}
-	s.cursor += utf8.RuneLen(delimiter) // consume the opening delimiter
+	_, delimSize := utf8.DecodeRuneInString(s.src[s.cursor:])
+	s.cursor += delimSize // consume the opening delimiter
 	body := s.cursor
 	// The literal can only end at a quote, and a quote byte never appears
 	// inside a multi-byte character, so jump from quote to quote.
@@ -486,9 +492,12 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 
 	// If first character is Unicode, skip trie lookup
 	if ch > 127 {
-		s.scanIdentifierRest(ch)
+		ch = s.scanIdentifierRest(ch)
 		if s.start == s.cursor {
 			return s.scanUnknown()
+		}
+		if ch == '(' {
+			return s.emit(FUNCTION)
 		}
 		if s.config.DBMS == DBMSMySQL {
 			return s.checkForSpacesInIdentifier(IDENT)
@@ -529,7 +538,7 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 	}
 
 	// If we found a complete keyword and next char is a non-identifier boundary
-	if node.isEnd && (isPunctuation(ch) || isSpace(ch) || isEOF(ch) ||
+	if node.isEnd && (isPunctuation(ch) || isSpace(ch) || s.atEOF() ||
 		isSingleQuote(ch) || isDoubleQuote(ch) ||
 		(ch == '`' && s.config.DBMS == DBMSMySQL) ||
 		(ch == '$' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '$') ||
@@ -658,7 +667,7 @@ func (s *Lexer) scanDoubleQuotedIdentifierComponent(delimiter rune, joinQualifie
 			}
 			break
 		}
-		if isEOF(ch) {
+		if s.atEOF() {
 			s.hasQuotes = false // if we hit EOF, we clear the quotes
 			s.isSimpleIdentifier = false
 			return s.emit(ERROR)
@@ -925,7 +934,7 @@ func (s *Lexer) scanSingleLineComment(ch rune) *Token {
 	} else {
 		ch = s.nextBy(2) // consume the opening dashes
 	}
-	for ch != '\n' && !isEOF(ch) {
+	for ch != '\n' && !s.atEOF() {
 		ch = s.next()
 	}
 	return s.emit(COMMENT)
@@ -950,7 +959,7 @@ func (s *Lexer) scanMultiLineComment() *Token {
 			depth++
 			continue
 		}
-		if isEOF(ch) {
+		if s.atEOF() {
 			// encountered EOF before closing comment
 			// this usually happens when the comment is truncated
 			return s.emit(ERROR)
@@ -1070,6 +1079,7 @@ func (s *Lexer) emit(t TokenType) *Token {
 	s.start = s.cursor
 	s.isTableIndicator = false
 	s.hasDigits = false
+	s.hasQuotes = false
 	s.isSimpleIdentifier = false
 
 	return tok

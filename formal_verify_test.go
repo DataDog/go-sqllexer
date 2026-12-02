@@ -49,6 +49,9 @@ func scanAll(input string, dbms DBMSType) (tokens []Token, finalCursor int, pani
 		if lexer.cursor > len(input) {
 			return tokens, lexer.cursor, fmt.Sprintf("cursor out of bounds %d > %d on token {%v %q}", lexer.cursor, len(input), tok.Type, tok.Value)
 		}
+		if tok.Type != QUOTED_IDENT && tok.hasQuotes && !(dbms == DBMSMySQL && tok.Type == ERROR) {
+			return tokens, lexer.cursor, fmt.Sprintf("token {%v %q} leaked hasQuotes=true", tok.Type, tok.Value)
+		}
 		tokens = append(tokens, *tok)
 	}
 	return tokens, lexer.cursor, fmt.Sprintf("exceeded max steps %d (non-termination)", maxSteps)
@@ -102,9 +105,9 @@ func enumerateStrings(alphabet []string, minLen, maxLen int, fn func(string)) {
 }
 
 func TestFormalVerifyExhaustiveBytes(t *testing.T) {
-	t.Run("All255NonNULSingleBytes", func(t *testing.T) {
+	t.Run("All256SingleBytes", func(t *testing.T) {
 		var buf [1]byte
-		for b := 1; b < 256; b++ {
+		for b := 0; b < 256; b++ {
 			buf[0] = byte(b)
 			s := string(buf[:])
 			for _, dbms := range allDBMS {
@@ -122,13 +125,13 @@ func TestFormalVerifyExhaustiveBytes(t *testing.T) {
 		}
 	})
 
-	t.Run("All65025BytePairs_NonNUL", func(t *testing.T) {
+	t.Run("All65536BytePairs", func(t *testing.T) {
 		var failCount int
 		var firstFail string
 		var buf [2]byte
-		for b0 := 1; b0 < 256; b0++ {
+		for b0 := 0; b0 < 256; b0++ {
 			buf[0] = byte(b0)
-			for b1 := 1; b1 < 256; b1++ {
+			for b1 := 0; b1 < 256; b1++ {
 				buf[1] = byte(b1)
 				s := string(buf[:])
 				for _, dbms := range allDBMS {
@@ -157,7 +160,7 @@ func TestFormalVerifyExhaustiveBytes(t *testing.T) {
 			}
 		}
 		if failCount > 0 {
-			t.Errorf("Non-NUL 2-byte pair sweep failed on %d cases; minimal counterexample: %s", failCount, firstFail)
+			t.Errorf("2-byte pair sweep failed on %d cases; minimal counterexample: %s", failCount, firstFail)
 		}
 	})
 
@@ -259,6 +262,43 @@ func TestFormalVerifyExhaustiveBytes(t *testing.T) {
 		})
 		if failCount > 0 {
 			t.Errorf("Core delimiter len 1..4 sweep failed on %d cases; minimal counterexample: %s", failCount, firstFail)
+		}
+	})
+
+	t.Run("FullAlphabetWithNUL_Len1to3", func(t *testing.T) {
+		alphabet := []string{
+			"'", `"`, "`", `\`, "$", "-", "/", "*", "#", "=",
+			"@", ":", ".", "0", "a", "q", " ", "(", "\x00", "\xff",
+		}
+		var firstFail string
+		var failCount int
+		enumerateStrings(alphabet, 1, 3, func(s string) {
+			for _, dbms := range allDBMS {
+				tokens, cursor, problem := scanAll(s, dbms)
+				if problem != nil {
+					failCount++
+					if firstFail == "" {
+						firstFail = fmt.Sprintf("dbms=%s input=%q: %v", dbmsLabel(dbms), s, problem)
+					}
+					continue
+				}
+				if cursor != len(s) {
+					failCount++
+					if firstFail == "" {
+						firstFail = fmt.Sprintf("dbms=%s input=%q: EOF at cursor=%d != len=%d", dbmsLabel(dbms), s, cursor, len(s))
+					}
+					continue
+				}
+				if err := checkLosslessPartition(s, dbms, tokens); err != nil {
+					failCount++
+					if firstFail == "" {
+						firstFail = fmt.Sprintf("dbms=%s input=%q: %v", dbmsLabel(dbms), s, err)
+					}
+				}
+			}
+		})
+		if failCount > 0 {
+			t.Errorf("NUL-inclusive len 1..3 sweep failed on %d cases; minimal counterexample: %s", failCount, firstFail)
 		}
 	})
 
@@ -537,6 +577,8 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 		var (
 			transitionsChecked int
 			maxDepthReached    int
+			metaImpurityCount  int
+			metaImpurityEx     string
 			metaSizeCount      int
 			metaSizeEx         string
 			strayCommaCount    int
@@ -563,9 +605,16 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 
 				sql := strings.Join(nextSeq, " ")
 				gotNoMeta, _, stNoMeta, err1 := runNormalizerAndExtractState(sql, obf, normNoMeta)
-				_, meta, stAllMeta, err2 := runNormalizerAndExtractState(sql, obf, normAllMeta)
+				gotAllMeta, meta, stAllMeta, err2 := runNormalizerAndExtractState(sql, obf, normAllMeta)
 				if err1 != nil || err2 != nil {
 					t.Fatalf("unexpected error on %q: %v %v", sql, err1, err2)
+				}
+
+				if gotNoMeta != gotAllMeta {
+					metaImpurityCount++
+					if metaImpurityEx == "" {
+						metaImpurityEx = fmt.Sprintf("depth=%d input=%q: withoutMeta=%q vs withMeta=%q", len(nextSeq), sql, gotNoMeta, gotAllMeta)
+					}
 				}
 
 				if err := checkMetadataAccounting(meta); err != nil {
@@ -611,6 +660,9 @@ func TestFormalVerifyNormalizerBFS(t *testing.T) {
 		t.Logf("BFS explored %d unique normalizer control states across %d transitions (max depth %d)",
 			len(visited), transitionsChecked, maxDepthReached)
 
+		if metaImpurityCount > 0 {
+			t.Errorf("BFS metadata-collection purity violated %d times; shortest counterexample: %s", metaImpurityCount, metaImpurityEx)
+		}
 		if metaSizeCount > 0 {
 			t.Errorf("BFS metadata accounting violated %d times; shortest counterexample: %s", metaSizeCount, metaSizeEx)
 		}
