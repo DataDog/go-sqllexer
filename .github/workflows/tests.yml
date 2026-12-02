@@ -30,6 +30,8 @@ jobs:
         run: go test -v ./...
       - name: Test Race
         run: go test -race -v ./...
+      - name: Formal Verification
+        run: go test -tags=formalverify -v -run '^TestFormalVerify' .
       - name: Fuzz Normalizer
         run: go test -fuzz=FuzzNormalizer -fuzztime 60s
       - name: Fuzz Obfuscator and Normalizer
