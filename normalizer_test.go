@@ -2011,3 +2011,32 @@ func TestNormalizerPlaceholderGroupingAndDollarFuncDBMS(t *testing.T) {
 		assert.Equal(t, `SELECT $func$SELECT * FROM t WHERE x LIKE '%a%' ESCAPE '\' AND y = 'v'$func$`, gotPG)
 	})
 }
+
+func TestDatadogUSMSizeImpliesNonEmptyTables(t *testing.T) {
+	usmNorm := NewNormalizer(WithCollectTables(true))
+	samples := []string{
+		`SELECT * FROM users WHERE id = 1`,
+		`SELECT 1`,
+		`WITH c AS (SELECT 1) SELECT * FROM c`,
+		`INSERT INTO orders VALUES (1, 'a')`,
+		`UPDATE accounts SET bal = 0 WHERE id = 1`,
+		`DELETE FROM sessions WHERE expired = TRUE`,
+		`SELECT * FROM "public"."users" JOIN orders ON users.id = orders.uid`,
+		`/* comment */ SELECT * FROM ""`,
+	}
+	for _, q := range samples {
+		for k := 1; k <= len(q); k++ {
+			prefix := q[:k]
+			_, meta, err := usmNorm.Normalize(prefix, WithDBMS(DBMSPostgres))
+			if err != nil {
+				continue
+			}
+			if meta.Size > 0 && len(meta.Tables) == 0 {
+				t.Errorf("Size=%d > 0 but Tables is empty on %q", meta.Size, prefix)
+			}
+			if meta.Size == 0 && len(meta.Tables) > 0 {
+				t.Errorf("Size=0 but Tables=%q on %q", meta.Tables, prefix)
+			}
+		}
+	}
+}

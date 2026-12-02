@@ -2043,3 +2043,51 @@ func TestLexerMixedQuoteQualifiedIdentifier(t *testing.T) {
 		})
 	}
 }
+
+func TestLexerDefensiveHandlingAndFlagHygiene(t *testing.T) {
+	t.Run("NUL byte does not cause premature EOF", func(t *testing.T) {
+		input := "SELECT \x00 'secret'"
+		lexer := New(input)
+		var joined string
+		for {
+			tok := lexer.Scan()
+			if tok.Type == EOF {
+				break
+			}
+			joined += tok.Value
+		}
+		if joined != input {
+			t.Fatalf("got %q, want %q", joined, input)
+		}
+	})
+
+	t.Run("Oracle invalid UTF-8 delimiter advances by decoded byte length", func(t *testing.T) {
+		lexer := New("SELECT q'\xff\xff', 'secret'", WithDBMS(DBMSOracle))
+		_ = lexer.Scan() // SELECT
+		_ = lexer.Scan() // space
+		tok := lexer.Scan()
+		if tok.Type != STRING || tok.Value != "q'\xff\xff'" {
+			t.Fatalf("got {%v %q}, want {STRING \"q'\\xff\\xff'\"}", tok.Type, tok.Value)
+		}
+	})
+
+	t.Run("Unicode function call emits FUNCTION", func(t *testing.T) {
+		tok := New("世界(1)").Scan()
+		if tok.Type != FUNCTION || tok.Value != "世界" {
+			t.Fatalf("got {%v %q}, want {FUNCTION \"世界\"}", tok.Type, tok.Value)
+		}
+	})
+
+	t.Run("hasQuotes resets after quoted identifier", func(t *testing.T) {
+		lexer := New(`"a" b`)
+		first := lexer.Scan()
+		if !first.hasQuotes {
+			t.Fatal("expected first token to have hasQuotes=true")
+		}
+		space := lexer.Scan()
+		ident := lexer.Scan()
+		if space.hasQuotes || ident.hasQuotes {
+			t.Fatalf("expected hasQuotes=false on subsequent tokens, got space=%v ident=%v", space.hasQuotes, ident.hasQuotes)
+		}
+	})
+}

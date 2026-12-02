@@ -113,6 +113,9 @@ type metadataSet struct {
 // The value is cloned to prevent retaining references to the original input string's
 // backing array, which could cause memory retention issues if the caller holds on to the result.
 func (m *metadataSet) addMetadata(value string, set map[string]struct{}, slice *[]string) {
+	if value == "" {
+		return
+	}
 	if _, exists := set[value]; !exists {
 		cloned := strings.Clone(value)
 		set[cloned] = struct{}{}
@@ -316,9 +319,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		if token.Type == QUOTED_IDENT {
 			tokenVal = trimQuotes(token)
 			if n.shouldStripIdentifierQuotes(token, lastValueToken) {
-				// trim quotes and set the token type to IDENT
 				token.Value = tokenVal
-				token.Type = IDENT
 			}
 		}
 
@@ -351,7 +352,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 
 func (n *Normalizer) normalizeSQL(token *Token, lastValueToken *LastValueToken, normalizedSQLBuilder *strings.Builder, groupablePlaceholder *groupablePlaceholder, headState *headState, colonCtx *colonContext, lexerOpts ...lexerOption) {
 	if token.Type != SPACE && token.Type != COMMENT && token.Type != MULTILINE_COMMENT {
-		if token.Type == QUOTED_IDENT && !n.config.KeepIdentifierQuotation {
+		if token.Type == QUOTED_IDENT && token.hasQuotes && !n.config.KeepIdentifierQuotation {
 			if n.shouldStripIdentifierQuotes(token, lastValueToken) {
 				token.Value = trimQuotes(token)
 			}
