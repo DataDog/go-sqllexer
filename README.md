@@ -1,6 +1,6 @@
 # go-sqllexer
 
-This repository contains a hand written SQL Lexer that tokenizes SQL queries with a focus on obfuscating and normalization. The lexer is written in Go with no external dependencies.
+This repository contains a hand written SQL Lexer that tokenizes SQL queries with a focus on obfuscating and normalization. The lexer is written in Go with no external runtime dependencies.
 **Note** This is NOT a SQL parser, it only tokenizes SQL queries.
 
 ## Features
@@ -38,14 +38,17 @@ make install
 ### Tokenize
 
 ```go
-import "github.com/DataDog/go-sqllexer"
+import (
+    "fmt"
+    "github.com/DataDog/go-sqllexer"
+)
 
 func main() {
     query := "SELECT * FROM users WHERE id = 1"
     lexer := sqllexer.New(query)
     for {
         token := lexer.Scan()
-        if token.Type == EOF {
+        if token.Type == sqllexer.EOF {
             break
         }
         fmt.Println(token)
@@ -81,12 +84,15 @@ import (
 func main() {
     query := "SELECT * FROM users WHERE id in (?, ?)"
     normalizer := sqllexer.NewNormalizer(
-        WithCollectComments(true),
-        WithCollectCommands(true),
-        WithCollectTables(true),
-        WithKeepSQLAlias(false),
+        sqllexer.WithCollectComments(true),
+        sqllexer.WithCollectCommands(true),
+        sqllexer.WithCollectTables(true),
+        sqllexer.WithKeepSQLAlias(false),
     )
-    normalized, statementMetadata, err := normalizer.Normalize(query)
+    normalized, _, err := normalizer.Normalize(query)
+    if err != nil {
+        panic(err)
+    }
     // "SELECT * FROM users WHERE id in (?)"
     fmt.Println(normalized)
 }
