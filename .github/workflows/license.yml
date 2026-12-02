@@ -1,0 +1,30 @@
+name: License attribution
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  license-attribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate LICENSE-3rdparty.csv
+        uses: DataDog/dd-license-attribution@3ab93e27bbcac41d48bc2225fd4585e87aae3711 # v0.10.1
+        with:
+          go-version: '1.27'
+          pypi-strategy: 'false'
+          npm-strategy: 'false'
+          rust-strategy: 'false'
