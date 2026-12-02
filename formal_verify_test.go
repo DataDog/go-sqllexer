@@ -493,6 +493,8 @@ func runNormalizerAndExtractState(sql string, obf *Obfuscator, norm *Normalizer)
 	var cc colonContext
 	var ctes map[string]bool
 	var inTableList bool
+	var inCTEList bool
+	var cteParenDepth int
 	var lastValueToken *LastValueToken
 	var ec extractContext
 
@@ -502,7 +504,7 @@ func runNormalizerAndExtractState(sql string, obf *Obfuscator, norm *Normalizer)
 		ec.maybeReplaceExtractField(token)
 		ec.update(token)
 		if norm.shouldCollectMetadata() {
-			norm.collectMetadata(token, lastValueToken, meta, stmtMeta, &ctes, &inTableList)
+			norm.collectMetadata(token, lastValueToken, meta, stmtMeta, &ctes, &inTableList, &inCTEList, &cteParenDepth)
 		}
 		if token.Type == EOF {
 			st := normControlState{
@@ -1085,6 +1087,66 @@ func TestFormalVerifyPipelineLaws(t *testing.T) {
 		report("TruncationSafety", truncFails)
 	})
 
+	t.Run("SinglePassEqualsTwoPassAndMultiCTEExclusion", func(t *testing.T) {
+		obf := NewObfuscator(
+			WithReplaceDigits(true),
+			WithReplaceBoolean(true),
+			WithReplaceNull(true),
+			WithReplacePositionalParameter(true),
+			WithDollarQuotedFunc(true),
+		)
+		normKeep := NewNormalizer(WithKeepSQLAlias(true))
+		normStrip := NewNormalizer(WithCollectTables(true), WithKeepSQLAlias(false))
+
+		queries := []string{
+			`SELECT data->'a'->>'b' FROM orders`,
+			`INSERT INTO shipments (status) VALUES ('pending'::shipment_status)`,
+			`SELECT a AS "col1" FROM t`,
+			`SELECT * FROM dynamic_query('SELECT * FROM users WHERE id = 1') AS t(id integer, name text)`,
+			`WITH c AS MATERIALIZED (SELECT 1 AS v) SELECT * FROM c`,
+		}
+		for _, dbms := range allDBMS {
+			for _, q := range queries {
+				s1, _, err1 := ObfuscateAndNormalize(q, obf, normKeep, WithDBMS(dbms))
+				o1 := obf.Obfuscate(q, WithDBMS(dbms))
+				t1, _, err2 := normKeep.Normalize(o1, WithDBMS(dbms))
+				if err1 != nil || err2 != nil {
+					t.Fatalf("dbms=%s q=%q: %v %v", dbmsLabel(dbms), q, err1, err2)
+				}
+				if s1 != t1 {
+					t.Errorf("singlePass != twoPass [dbms=%s] %q:\n  single=%q\n  two   =%q", dbmsLabel(dbms), q, s1, t1)
+				}
+				n1, _, err3 := ObfuscateAndNormalize(q, obf, normStrip, WithDBMS(dbms))
+				n2, _, err4 := ObfuscateAndNormalize(n1, obf, normStrip, WithDBMS(dbms))
+				if err3 != nil || err4 != nil || n1 != n2 {
+					t.Errorf("ObfuscateAndNormalize not idempotent [dbms=%s] %q: n1=%q n2=%q", dbmsLabel(dbms), q, n1, n2)
+				}
+			}
+		}
+
+		for nCTEs := 1; nCTEs <= 4; nCTEs++ {
+			var defs []string
+			for i := 1; i <= nCTEs; i++ {
+				src := "real_base"
+				if i > 1 {
+					src = fmt.Sprintf("cte_%c", 'a'+i-2)
+				}
+				defs = append(defs, fmt.Sprintf("cte_%c AS (SELECT * FROM %s)", 'a'+i-1, src))
+			}
+			lastCTE := fmt.Sprintf("cte_%c", 'a'+nCTEs-1)
+			q := "WITH " + strings.Join(defs, ", ") + " SELECT * FROM " + lastCTE + " JOIN real_leaf ON " + lastCTE + ".id = real_leaf.id"
+			_, meta, err := ObfuscateAndNormalize(q, obf, normStrip, WithDBMS(DBMSPostgres))
+			if err != nil {
+				t.Fatalf("nCTEs=%d err: %v", nCTEs, err)
+			}
+			for _, tbl := range meta.Tables {
+				if strings.HasPrefix(tbl, "cte_") {
+					t.Errorf("nCTEs=%d: CTE %q leaked into Tables=%v", nCTEs, tbl, meta.Tables)
+				}
+			}
+		}
+	})
+
 	t.Run("EveryOffsetPrefixNonLeakage", func(t *testing.T) {
 		type truncCase struct {
 			name   string
@@ -1177,14 +1239,23 @@ func TestFormalVerifyTokenComposition(t *testing.T) {
 		{name: "pg_dollar_str", text: `$$SECRET99$$`, wantType: DOLLAR_QUOTED_STRING, dialects: []DBMSType{DBMSPostgres}, isStr: true, secret: "SECRET99"},
 		{name: "oracle_q_str", text: `q'[SECRET99]'`, wantType: STRING, dialects: []DBMSType{DBMSOracle}, isWord: true, isStr: true, secret: "SECRET99"},
 		{name: "decimal", text: "987654", wantType: NUMBER, isNum: true, secret: "987654"},
+		{name: "neg_num", text: "-42", wantType: NUMBER, isNum: true, secret: "42"},
 		{name: "leading_zero_sci", text: "01e987654", wantType: NUMBER, isNum: true, secret: "987654"},
 		{name: "hex", text: "0x987654", wantType: NUMBER, isNum: true, secret: "987654"},
 		{name: "binary", text: "0b101101", wantType: NUMBER, isNum: true, secret: "101101"},
 		{name: "octal", text: "0o765432", wantType: NUMBER, isNum: true, secret: "765432"},
+		{name: "at_bind", text: "@p1", wantType: BIND_PARAMETER, dialects: []DBMSType{"", DBMSPostgres, DBMSMySQL, DBMSSQLServer, DBMSOracle, DBMSDB2}},
+		{name: "colon_bind", text: ":p1", wantType: BIND_PARAMETER, dialects: []DBMSType{DBMSOracle}},
+		{name: "pos_param", text: "$1", wantType: POSITIONAL_PARAMETER},
+		{name: "placeholder", text: "?", wantType: OPERATOR},
 		{name: "op_eq", text: "=", wantType: OPERATOR, isOp: true},
 		{name: "op_gt", text: ">", wantType: OPERATOR, isOp: true},
 		{name: "op_plus", text: "+", wantType: OPERATOR, isOp: true},
 		{name: "op_div", text: "/", wantType: OPERATOR, isOp: true},
+		{name: "op_neq", text: "!=", wantType: OPERATOR, isOp: true},
+		{name: "op_cast", text: "::", wantType: OPERATOR, isOp: true},
+		{name: "json_arrow", text: "->", wantType: JSON_OP, isOp: true},
+		{name: "json_arrow2", text: "->>", wantType: JSON_OP, isOp: true},
 		{name: "lparen", text: "(", wantType: PUNCTUATION},
 		{name: "rparen", text: ")", wantType: PUNCTUATION},
 		{name: "comma", text: ",", wantType: PUNCTUATION},
@@ -1207,22 +1278,34 @@ func TestFormalVerifyTokenComposition(t *testing.T) {
 	}
 
 	mayMerge := func(a, b tokenClass, dbms DBMSType) bool {
-		if a.isWord && (b.isWord || b.isNum) {
+		if a.isWord && (b.isWord || b.isNum) && b.name != "neg_num" {
 			return true
 		}
 		if a.isWord && b.name == "lparen" && a.wantType == IDENT {
 			return true
 		}
-		if a.wantType == IDENT && (b.name == "dquote_ident" || b.name == "pg_dollar_str") {
+		if a.wantType == IDENT && (b.name == "dquote_ident" || b.name == "pg_dollar_str" || b.name == "at_bind" || b.name == "pos_param" || b.name == "placeholder") {
+			return true
+		}
+		if a.isWord && a.wantType != IDENT && (b.name == "at_bind" || b.name == "pos_param" || b.name == "placeholder") {
 			return true
 		}
 		if a.wantType == IDENT && b.name == "mysql_dquote_str" && a.name != "mysql_intro_utf8" && a.name != "mysql_intro_n" {
 			return true
 		}
-		if a.isNum && (b.isNum || b.isWord) {
+		if a.isNum && (b.isNum || b.isWord) && b.name != "neg_num" {
+			return true
+		}
+		if (a.name == "at_bind" || a.name == "colon_bind" || a.name == "pos_param") && (b.isWord || b.isNum) && b.name != "neg_num" {
 			return true
 		}
 		if a.isOp && b.isOp {
+			return true
+		}
+		if a.name == "op_cast" && b.name == "colon_bind" {
+			return true
+		}
+		if a.name == "op_plus" && b.isNum && b.name != "neg_num" {
 			return true
 		}
 		if a.name == "single_str" && b.name == "single_str" {
@@ -1232,12 +1315,6 @@ func TestFormalVerifyTokenComposition(t *testing.T) {
 			return true
 		}
 		if a.name == "dquote_ident" && b.name == "dquote_ident" {
-			return true
-		}
-		if a.name == "oracle_q_str" && (b.isWord || b.isNum) {
-			return false
-		}
-		if a.name == "op_plus" && b.isNum {
 			return true
 		}
 		return false

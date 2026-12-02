@@ -542,6 +542,7 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 		isSingleQuote(ch) || isDoubleQuote(ch) ||
 		(ch == '`' && s.config.DBMS == DBMSMySQL) ||
 		(ch == '$' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '$') ||
+		(ch == '!' && s.cursor+1 < len(s.src) && (s.src[s.cursor+1] == '=' || s.src[s.cursor+1] == '~')) ||
 		isMultiLineComment(ch, s.lookAhead(1)) ||
 		(isOperator(ch) && !isUnquotedIdentifier(ch)) ||
 		(ch == '#' && s.config.DBMS == DBMSMySQL)) {
@@ -578,6 +579,9 @@ func (s *Lexer) scanIdentifierRest(ch rune) rune {
 	for {
 		for isUnquotedIdentifier(ch) || (isSnowflakeStage && ch == '/') {
 			if ch == '/' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '*' {
+				return ch
+			}
+			if ch == '!' && s.cursor+1 < len(s.src) && (s.src[s.cursor+1] == '=' || s.src[s.cursor+1] == '~') {
 				return ch
 			}
 			if ch == '#' && s.config.DBMS == DBMSMySQL {
@@ -893,6 +897,7 @@ func (s *Lexer) scanOperator(lastCh rune) *Token {
 			s.next()
 			return s.emit(JSON_OP) // ?&
 		}
+		return s.emit(OPERATOR)
 	case '<':
 		if ch == '@' {
 			s.next()
@@ -901,19 +906,27 @@ func (s *Lexer) scanOperator(lastCh rune) *Token {
 	}
 
 	for isOperator(ch) {
-		if lastCh == '=' && (ch == '?' || ch == '@') {
+		if ch == '?' {
 			break
+		}
+		if ch == '@' && isAlphaNumeric(s.lookAhead(1)) {
+			break
+		}
+		if ch == ':' && lastCh != ':' && s.config.DBMS == DBMSOracle && isAlphaNumeric(s.lookAhead(1)) {
+			break
+		}
+		if ch == '-' {
+			nextCh := s.lookAhead(1)
+			if nextCh == '-' || isDigit(nextCh) || nextCh == '.' {
+				break
+			}
 		}
 		if ch == '/' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '*' {
-			break
-		}
-		if ch == '-' && s.cursor+1 < len(s.src) && s.src[s.cursor+1] == '-' {
 			break
 		}
 		if ch == '#' && s.config.DBMS == DBMSMySQL {
 			break
 		}
-		// hack: we don't want to treat "=?" as an single operator
 		lastCh = ch
 		ch = s.next()
 	}

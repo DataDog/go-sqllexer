@@ -249,7 +249,7 @@ multiline comment */
 		{
 			input: `-- Testing table value constructor SQL expression
 					SELECT * FROM (VALUES (?, ?)) AS d (id, animal)`,
-			expected: "SELECT * FROM ( VALUES ( ? ) ) ( id, animal )",
+			expected: "SELECT * FROM ( VALUES ( ? ) ) AS d ( id, animal )",
 			statementMetadata: StatementMetadata{
 				Tables:     []string{},
 				Comments:   []string{"-- Testing table value constructor SQL expression"},
@@ -284,11 +284,11 @@ multiline comment */
 			input:    "/* Testing explicit table SQL expression */ WITH T1 AS (SELECT PNO , PNAME , COLOR , WEIGHT , CITY FROM P WHERE CITY = ?), T2 AS (SELECT PNO, PNAME, COLOR, WEIGHT, CITY, ? * WEIGHT AS NEW_WEIGHT, ? AS NEW_CITY FROM T1), T3 AS ( SELECT PNO , PNAME, COLOR, NEW_WEIGHT AS WEIGHT, NEW_CITY AS CITY FROM T2), T4 AS ( TABLE P EXCEPT CORRESPONDING TABLE T1) TABLE T4 UNION CORRESPONDING TABLE T3",
 			expected: "WITH T1 AS ( SELECT PNO, PNAME, COLOR, WEIGHT, CITY FROM P WHERE CITY = ? ), T2 AS ( SELECT PNO, PNAME, COLOR, WEIGHT, CITY, ? * WEIGHT, ? FROM T1 ), T3 AS ( SELECT PNO, PNAME, COLOR, NEW_WEIGHT, NEW_CITY FROM T2 ), T4 AS ( TABLE P EXCEPT CORRESPONDING TABLE T1 ) TABLE T4 UNION CORRESPONDING TABLE T3",
 			statementMetadata: StatementMetadata{
-				Tables:     []string{"P", "T2", "T4", "T3"},
+				Tables:     []string{"P"},
 				Comments:   []string{"/* Testing explicit table SQL expression */"},
 				Commands:   []string{"SELECT"},
 				Procedures: []string{},
-				Size:       56,
+				Size:       50,
 			},
 		},
 		{

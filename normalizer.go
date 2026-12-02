@@ -240,6 +240,8 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 	var colonCtx colonContext
 	var ctes map[string]bool // Lazily initialized when first CTE is encountered
 	var inTableList bool
+	var inCTEList bool
+	var cteParenDepth int
 
 	var lastValueToken *LastValueToken
 
@@ -250,7 +252,7 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 			preProcessToken(token, lastValueToken)
 		}
 		if n.shouldCollectMetadata() {
-			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &ctes, &inTableList)
+			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &ctes, &inTableList, &inCTEList, &cteParenDepth)
 		}
 		n.normalizeSQL(token, lastValueToken, normalizedSQLBuilder, &groupablePlaceholder, &headState, &colonCtx, lexerOpts...)
 		if token.Type == EOF {
@@ -302,7 +304,25 @@ func (n *Normalizer) shouldCollectMetadata() bool {
 	return n.config.CollectTables || n.config.CollectCommands || n.config.CollectComments || n.config.CollectProcedure
 }
 
-func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, ctes *map[string]bool, inTableList *bool) {
+func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, ctes *map[string]bool, inTableList *bool, inCTEList *bool, cteParenDepth *int) {
+	if token.Type == CTE_INDICATOR {
+		*inCTEList = true
+		*cteParenDepth = 0
+		*inTableList = false
+		return
+	}
+	if *inCTEList {
+		if token.Type == PUNCTUATION {
+			if token.Value == "(" {
+				*cteParenDepth++
+			} else if token.Value == ")" && *cteParenDepth > 0 {
+				*cteParenDepth--
+			}
+		} else if *cteParenDepth == 0 && token.Type == COMMAND {
+			*inCTEList = false
+		}
+	}
+
 	if n.config.CollectComments && (token.Type == COMMENT || token.Type == MULTILINE_COMMENT) {
 		comment := token.Value
 		meta.addMetadata(comment, meta.commentsSet, &statementMetadata.Comments)
@@ -326,7 +346,11 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		// Only collect metadata if we have context from the previous token
 		if lastValueToken != nil {
 			// Track CTE names so we can exclude them from the tables list
-			if lastValueToken.Type == CTE_INDICATOR {
+			isCTEName := lastValueToken.Type == CTE_INDICATOR ||
+				(*inCTEList && *cteParenDepth == 0 &&
+					((lastValueToken.Type == KEYWORD && strings.EqualFold(lastValueToken.Value, "RECURSIVE")) ||
+						(lastValueToken.Type == PUNCTUATION && lastValueToken.Value == ",")))
+			if isCTEName {
 				if *ctes == nil {
 					*ctes = make(map[string]bool, 2)
 				}
@@ -429,7 +453,7 @@ func (n *Normalizer) normalizeSQL(token *Token, lastValueToken *LastValueToken, 
 
 			if lastValueToken != nil && lastValueToken.Type == ALIAS_INDICATOR {
 				if token.Type == IDENT || token.Type == QUOTED_IDENT {
-					if token.Type == IDENT && strings.EqualFold(token.Value, "MATERIALIZED") {
+					if token.Type == IDENT {
 						headState.pendingAlias = lastValueToken.Value
 					}
 					return
