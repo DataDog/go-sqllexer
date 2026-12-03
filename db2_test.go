@@ -5,11 +5,7 @@
 
 package sqllexer
 
-import (
-	"testing"
-
-	"github.com/stretchr/testify/require"
-)
+import "testing"
 
 // Db2 ordinary strings use doubled quotes and treat backslashes literally.
 // Check boundaries so a closing quote cannot swallow a comma or expose the next value.
@@ -29,10 +25,10 @@ func TestDb2StringBoundaries(t *testing.T) {
 			lexer := New(tc.input, WithDBMS(DBMSType("ibm_db2")))
 			for _, want := range tc.want {
 				got := lexer.Scan()
-				require.Equal(t, want.Type, got.Type)
-				require.Equal(t, want.Value, got.Value)
+				requireEqual(t, want.Type, got.Type)
+				requireEqual(t, want.Value, got.Value)
 			}
-			require.Equal(t, EOF, lexer.Scan().Type)
+			requireEqual(t, EOF, lexer.Scan().Type)
 		})
 	}
 }
@@ -53,8 +49,8 @@ func TestDb2LiteralNormalization(t *testing.T) {
 		t.Run(tc.first, func(t *testing.T) {
 			for _, query := range []string{tc.first, tc.second} {
 				got, _, err := ObfuscateAndNormalize(query, NewObfuscator(), NewNormalizer(), WithDBMS(DBMSType("ibm_db2")))
-				require.NoError(t, err)
-				require.Equal(t, tc.want, got)
+				requireNoError(t, err)
+				requireEqual(t, tc.want, got)
 			}
 		})
 	}

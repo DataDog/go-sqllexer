@@ -1,6 +1,6 @@
 # go-sqllexer
 
-This repository contains a hand written SQL Lexer that tokenizes SQL queries with a focus on obfuscating and normalization. The lexer is written in Go with no external runtime dependencies.
+This repository contains a hand written SQL Lexer that tokenizes SQL queries with a focus on obfuscating and normalization. The lexer is written in Go with no external dependencies.
 **Note** This is NOT a SQL parser, it only tokenizes SQL queries.
 
 ## Features

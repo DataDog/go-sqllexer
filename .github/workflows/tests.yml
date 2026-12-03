@@ -29,6 +29,7 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
       - name: Display Go version
         run: go version
       - name: Download and verify dependencies

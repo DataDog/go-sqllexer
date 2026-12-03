@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"unsafe"
-
-	"github.com/stretchr/testify/assert"
 )
 
 // BackingArrayTestResult holds the output from a SQL processing function
@@ -79,33 +77,39 @@ func RunBackingArrayTests(t *testing.T, name string, processFunc BackingArrayTes
 		for _, tc := range testCases {
 			t.Run(tc.Name, func(t *testing.T) {
 				// Sanity check on input size
-				assert.True(t, len(tc.Input) >= tc.MinInputSize,
-					"input should be at least %d bytes, got %d", tc.MinInputSize, len(tc.Input))
+				if len(tc.Input) < tc.MinInputSize {
+					t.Errorf("input should be at least %d bytes, got %d", tc.MinInputSize, len(tc.Input))
+				}
 
 				result, err := processFunc(tc.Input)
-				assert.NoError(t, err)
+				assertNoError(t, err)
 
 				// Verify the output SQL doesn't share memory with input
-				assert.False(t, stringSharesMemory(result.SQL, tc.Input),
-					"output SQL should not share memory with input")
+				if stringSharesMemory(result.SQL, tc.Input) {
+					t.Errorf("output SQL should not share memory with input")
+				}
 
 				// Verify metadata strings don't share memory with input (if metadata is returned)
 				if result.Metadata != nil {
 					for _, table := range result.Metadata.Tables {
-						assert.False(t, stringSharesMemory(table, tc.Input),
-							"table name %q should not share memory with input", table)
+						if stringSharesMemory(table, tc.Input) {
+							t.Errorf("table name %q should not share memory with input", table)
+						}
 					}
 					for _, comment := range result.Metadata.Comments {
-						assert.False(t, stringSharesMemory(comment, tc.Input),
-							"comment should not share memory with input")
+						if stringSharesMemory(comment, tc.Input) {
+							t.Errorf("comment should not share memory with input")
+						}
 					}
 					for _, command := range result.Metadata.Commands {
-						assert.False(t, stringSharesMemory(command, tc.Input),
-							"command %q should not share memory with input", command)
+						if stringSharesMemory(command, tc.Input) {
+							t.Errorf("command %q should not share memory with input", command)
+						}
 					}
 					for _, proc := range result.Metadata.Procedures {
-						assert.False(t, stringSharesMemory(proc, tc.Input),
-							"procedure %q should not share memory with input", proc)
+						if stringSharesMemory(proc, tc.Input) {
+							t.Errorf("procedure %q should not share memory with input", proc)
+						}
 					}
 				}
 			})

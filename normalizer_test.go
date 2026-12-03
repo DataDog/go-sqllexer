@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 )
 
 func TestNormalizer(t *testing.T) {
@@ -432,8 +430,8 @@ multiline comment */
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -501,8 +499,8 @@ func TestNormalizerNotCollectMetadata(t *testing.T) {
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -560,8 +558,8 @@ func TestNormalizerFormatting(t *testing.T) {
 			)
 			for _, query := range test.queries {
 				got, _, err := normalizer.Normalize(query)
-				assert.NoError(t, err)
-				assert.Equal(t, test.expected, got)
+				assertNoError(t, err)
+				assertEqual(t, test.expected, got)
 			}
 		})
 	}
@@ -633,15 +631,15 @@ func TestNormalizerRepeatedExecution(t *testing.T) {
 			input := test.input
 			for i := 0; i < 10; i++ {
 				got, statementMetadata, err := normalizer.Normalize(input)
-				assert.NoError(t, err)
-				assert.Equal(t, test.expected, got)
-				assert.Equal(t, test.statementMetadata.Commands, statementMetadata.Commands)
-				assert.Equal(t, test.statementMetadata.Tables, statementMetadata.Tables)
+				assertNoError(t, err)
+				assertEqual(t, test.expected, got)
+				assertEqual(t, test.statementMetadata.Commands, statementMetadata.Commands)
+				assertEqual(t, test.statementMetadata.Tables, statementMetadata.Tables)
 				// comments are stripped after the first execution
 				if i == 0 {
-					assert.Equal(t, test.statementMetadata.Comments, statementMetadata.Comments)
+					assertEqual(t, test.statementMetadata.Comments, statementMetadata.Comments)
 				} else {
-					assert.Equal(t, []string{}, statementMetadata.Comments)
+					assertEqual(t, []string{}, statementMetadata.Comments)
 				}
 				input = got
 			}
@@ -1159,8 +1157,8 @@ func TestNormalizeDeobfuscatedSQL(t *testing.T) {
 				WithKeepIdentifierQuotation(test.normalizationConfig.KeepIdentifierQuotation),
 			)
 			got, statementMetadata, err := normalizer.Normalize(test.input, test.lexerOptions...)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -1175,9 +1173,9 @@ func TestNormalizeMySQLPerformanceSchemaQualifiedIdentifiers(t *testing.T) {
 
 	normalizer := NewNormalizer(WithCollectTables(true))
 	got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSMySQL))
-	assert.NoError(t, err)
-	assert.Equal(t, expected, got)
-	assert.Equal(t, []string{"performance_schema.events_statements_summary_by_digest"}, metadata.Tables)
+	assertNoError(t, err)
+	assertEqual(t, expected, got)
+	assertEqual(t, []string{"performance_schema.events_statements_summary_by_digest"}, metadata.Tables)
 }
 
 func TestNormalizeMySQLSpacedQualifiedNameBeforeParentheses(t *testing.T) {
@@ -1192,8 +1190,8 @@ func TestNormalizeMySQLSpacedQualifiedNameBeforeParentheses(t *testing.T) {
 
 	for _, tt := range tests {
 		got, _, err := normalizer.Normalize(tt.spaced, WithDBMS(DBMSMySQL))
-		assert.NoError(t, err)
-		assert.Equal(t, tt.adjacent, got)
+		assertNoError(t, err)
+		assertEqual(t, tt.adjacent, got)
 	}
 }
 
@@ -1304,7 +1302,7 @@ func TestGroupObfuscatedValues(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			normalizer := NewNormalizer()
 			got, _, _ := normalizer.Normalize(test.input)
-			assert.Equal(t, test.expected, got)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1386,8 +1384,8 @@ func TestNormalizerStoredProcedure(t *testing.T) {
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -1420,7 +1418,7 @@ func TestNormalizerWithoutSpaceBetweenParentheses(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			normalizer := NewNormalizer(WithRemoveSpaceBetweenParentheses(true))
 			got, _, _ := normalizer.Normalize(test.input)
-			assert.Equal(t, test.expected, got)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1444,7 +1442,7 @@ func TestNormalizerKeepTrailingSemicolon(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			normalizer := NewNormalizer(WithKeepTrailingSemicolon(true))
 			got, _, _ := normalizer.Normalize(test.input)
-			assert.Equal(t, test.expected, got)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1514,8 +1512,8 @@ func TestNormalizerCTEWithoutCollectTables(t *testing.T) {
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1566,8 +1564,8 @@ func TestNormalizerCTEASWithAliasRemoval(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.input, func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1602,8 +1600,8 @@ func TestNormalizerCTEASWithAliasRemovalOptions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			normalizer := NewNormalizer(append([]normalizerOption{WithKeepSQLAlias(false)}, test.opts...)...)
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1612,8 +1610,8 @@ func TestObfuscateAndNormalizeCTEASMaterialized(t *testing.T) {
 	obfuscator := NewObfuscator()
 	normalizer := NewNormalizer(WithKeepSQLAlias(false))
 	got, _, err := ObfuscateAndNormalize("WITH c AS MATERIALIZED (SELECT 1 AS v FROM t WHERE id = 42) SELECT * FROM c AS x", obfuscator, normalizer)
-	assert.NoError(t, err)
-	assert.Equal(t, "WITH c AS MATERIALIZED ( SELECT ? FROM t WHERE id = ? ) SELECT * FROM c", got)
+	assertNoError(t, err)
+	assertEqual(t, "WITH c AS MATERIALIZED ( SELECT ? FROM t WHERE id = ? ) SELECT * FROM c", got)
 }
 
 func TestNormalizerCastASWithAliasRemoval(t *testing.T) {
@@ -1664,8 +1662,8 @@ func TestNormalizerCastASWithAliasRemoval(t *testing.T) {
 	for _, test := range tests {
 		t.Run(string(test.dbms)+" "+test.input, func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input, WithDBMS(test.dbms))
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1700,8 +1698,8 @@ func TestNormalizerCastASWithAliasRemovalOptions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			normalizer := NewNormalizer(append([]normalizerOption{WithKeepSQLAlias(false)}, test.opts...)...)
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1710,8 +1708,8 @@ func TestObfuscateAndNormalizeCastAS(t *testing.T) {
 	obfuscator := NewObfuscator()
 	normalizer := NewNormalizer(WithKeepSQLAlias(false))
 	got, _, err := ObfuscateAndNormalize("SELECT CAST('42' AS integer) AS v FROM t AS a WHERE id IN (CAST(1 AS bigint), 2)", obfuscator, normalizer)
-	assert.NoError(t, err)
-	assert.Equal(t, "SELECT CAST ( ? AS integer ) FROM t WHERE id IN ( CAST ( ? AS bigint ), ? )", got)
+	assertNoError(t, err)
+	assertEqual(t, "SELECT CAST ( ? AS integer ) FROM t WHERE id IN ( CAST ( ? AS bigint ), ? )", got)
 }
 
 func TestNormalizerOracleBindVariables(t *testing.T) {
@@ -1820,8 +1818,8 @@ func TestNormalizerOracleBindVariables(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -1876,18 +1874,19 @@ func TestNormalizerColonPrefixNegativeCases(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got, "Test case: %s", test.name)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
 
 func assertStatementMetadataEqual(t *testing.T, expected, actual *StatementMetadata) {
-	assert.Equal(t, expected.Size, actual.Size)
-	assert.Equal(t, expected.Tables, actual.Tables)
-	assert.Equal(t, expected.Comments, actual.Comments)
-	assert.Equal(t, expected.Commands, actual.Commands)
-	assert.Equal(t, expected.Procedures, actual.Procedures)
+	t.Helper()
+	assertEqual(t, expected.Size, actual.Size)
+	assertEqual(t, expected.Tables, actual.Tables)
+	assertEqual(t, expected.Comments, actual.Comments)
+	assertEqual(t, expected.Commands, actual.Commands)
+	assertEqual(t, expected.Procedures, actual.Procedures)
 }
 
 // TestNormalizerDoesNotPinLargeBackingArrays verifies that the Normalize function
@@ -1911,53 +1910,53 @@ func TestNormalizeMixedQuoteQualifiedIdentifier(t *testing.T) {
 		input := `SELECT * FROM example_schema."orders-dash"`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, input, got)
-		assert.Equal(t, []string{`example_schema."orders-dash"`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, input, got)
+		assertEqual(t, []string{`example_schema."orders-dash"`}, metadata.Tables)
 	})
 
 	t.Run("quoted schema, unquoted table", func(t *testing.T) {
 		input := `SELECT * FROM "example_schema".orders_underscore`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM example_schema.orders_underscore`, got)
-		assert.Equal(t, []string{`example_schema.orders_underscore`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM example_schema.orders_underscore`, got)
+		assertEqual(t, []string{`example_schema.orders_underscore`}, metadata.Tables)
 	})
 
 	t.Run("quoted schema, quoted table", func(t *testing.T) {
 		input := `SELECT * FROM "example_schema"."orders-hyphen"`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM example_schema.orders-hyphen`, got)
-		assert.Equal(t, []string{`example_schema.orders-hyphen`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM example_schema.orders-hyphen`, got)
+		assertEqual(t, []string{`example_schema.orders-hyphen`}, metadata.Tables)
 	})
 
 	t.Run("truncated identifier", func(t *testing.T) {
 		input := `SELECT * FROM schema."tbl`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, input, got)
-		assert.Equal(t, []string{`schema."tbl`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, input, got)
+		assertEqual(t, []string{`schema."tbl`}, metadata.Tables)
 	})
 
 	t.Run("truncated quoted component treats hyphen as an operator", func(t *testing.T) {
 		input := `SELECT * FROM schema."t-x`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM schema."t - x`, got)
-		assert.Equal(t, []string{`schema."t`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM schema."t - x`, got)
+		assertEqual(t, []string{`schema."t`}, metadata.Tables)
 	})
 
 	t.Run("multi part mixed quote identifier", func(t *testing.T) {
 		input := `SELECT * FROM a."b".c."d-e"`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM a."b".c."d-e"`, got)
-		assert.Equal(t, []string{`a."b".c."d-e"`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM a."b".c."d-e"`, got)
+		assertEqual(t, []string{`a."b".c."d-e"`}, metadata.Tables)
 	})
 }
