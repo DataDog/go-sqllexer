@@ -1,0 +1,15 @@
+{
+    "input": "SELECT * FROM orders WHERE status = 'Pending' FOR UPDATE NOWAIT;",
+    "outputs": [
+      {
+        "expected": "SELECT * FROM orders WHERE status = ? FOR UPDATE NOWAIT",
+        "statement_metadata": {
+          "size": 18,
+          "tables": ["orders"],
+          "commands": ["SELECT", "UPDATE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

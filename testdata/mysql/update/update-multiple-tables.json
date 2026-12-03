@@ -1,0 +1,15 @@
+{
+    "input": "UPDATE orders, customers SET orders.status = 'Priority' WHERE orders.customer_id = customers.id AND customers.tier = 'Gold';",
+    "outputs": [
+      {
+        "expected": "UPDATE orders, customers SET orders.status = ? WHERE orders.customer_id = customers.id AND customers.tier = ?",
+        "statement_metadata": {
+          "size": 21,
+          "tables": ["orders", "customers"],
+          "commands": ["UPDATE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

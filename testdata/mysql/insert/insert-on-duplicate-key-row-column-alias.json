@@ -1,0 +1,15 @@
+{
+    "input": "INSERT INTO orders (id, customer_id, status) VALUES (100, 2, 'Pending') AS new (i, c, s) ON DUPLICATE KEY UPDATE customer_id = c, status = s;",
+    "outputs": [
+      {
+        "expected": "INSERT INTO orders ( id, customer_id, status ) VALUES ( ? ) ( i, c, s ) ON DUPLICATE KEY UPDATE customer_id = c, status = s",
+        "statement_metadata": {
+          "size": 18,
+          "tables": ["orders"],
+          "commands": ["INSERT", "UPDATE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }
