@@ -107,11 +107,13 @@ type StatementMetadata struct {
 }
 
 type metadataSet struct {
-	size          int
-	tablesSet     map[string]struct{}
-	commentsSet   map[string]struct{}
-	commandsSet   map[string]struct{}
-	proceduresSet map[string]struct{}
+	size             int
+	tablesSet        map[string]struct{}
+	commentsSet      map[string]struct{}
+	commandsSet      map[string]struct{}
+	proceduresSet    map[string]struct{}
+	pendingName      string
+	pendingProcedure bool
 }
 
 // addMetadata adds a value to a metadata slice if it doesn't exist in the set.
@@ -124,6 +126,37 @@ func (m *metadataSet) addMetadata(value string, set map[string]struct{}, slice *
 		*slice = append(*slice, cloned)
 		m.size += len(value)
 	}
+}
+
+// addIdentifierMetadata waits for a bracket-quoted component when SQL Server
+// splits a qualified name such as dbo.[users] across two tokens. Keeping the
+// tokens separate preserves normalization and obfuscation of each component.
+func (m *metadataSet) addIdentifierMetadata(value string, set map[string]struct{}, slice *[]string, procedure bool, lexer *Lexer) {
+	if lexer.config.DBMS == DBMSSQLServer && strings.HasSuffix(value, ".") && lexer.peek() == '[' {
+		m.pendingName = value
+		m.pendingProcedure = procedure
+		return
+	}
+	m.addMetadata(value, set, slice)
+}
+
+func (m *metadataSet) continueIdentifierMetadata(token *Token, lexer *Lexer, statementMetadata *StatementMetadata) {
+	if m.pendingName == "" {
+		return
+	}
+	if token.Type == QUOTED_IDENT && strings.HasPrefix(token.Value, "[") {
+		m.pendingName += trimQuotes(token)
+		if strings.HasSuffix(token.Value, ".") && lexer.peek() == '[' {
+			return
+		}
+	}
+	if m.pendingProcedure {
+		m.addMetadata(m.pendingName, m.proceduresSet, &statementMetadata.Procedures)
+	} else {
+		m.addMetadata(m.pendingName, m.tablesSet, &statementMetadata.Tables)
+	}
+	m.pendingName = ""
+	m.pendingProcedure = false
 }
 
 type colonContext struct {
@@ -244,7 +277,7 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 			preProcessToken(token, lastValueToken)
 		}
 		if n.shouldCollectMetadata() {
-			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &ctes, &inTableList)
+			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &ctes, &inTableList, lexer)
 		}
 		n.normalizeSQL(token, lastValueToken, normalizedSQLBuilder, &groupablePlaceholder, &headState, &colonCtx, lexerOpts...)
 		if token.Type == EOF {
@@ -296,7 +329,8 @@ func (n *Normalizer) shouldCollectMetadata() bool {
 	return n.config.CollectTables || n.config.CollectCommands || n.config.CollectComments || n.config.CollectProcedure
 }
 
-func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, ctes *map[string]bool, inTableList *bool) {
+func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, ctes *map[string]bool, inTableList *bool, lexer *Lexer) {
+	meta.continueIdentifierMetadata(token, lexer, statementMetadata)
 	if n.config.CollectComments && (token.Type == COMMENT || token.Type == MULTILINE_COMMENT) {
 		comment := token.Value
 		meta.addMetadata(comment, meta.commentsSet, &statementMetadata.Comments)
@@ -331,16 +365,16 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 				*inTableList = true
 				isCTE := *ctes != nil && (*ctes)[tokenVal]
 				if !isCTE {
-					meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
+					meta.addIdentifierMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables, false, lexer)
 				}
 			} else if n.config.CollectTables && *inTableList && lastValueToken.Type == PUNCTUATION && lastValueToken.Value == "," {
 				isCTE := *ctes != nil && (*ctes)[tokenVal]
 				if !isCTE {
-					meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
+					meta.addIdentifierMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables, false, lexer)
 				}
 			} else if n.config.CollectProcedure && lastValueToken.Type == PROC_INDICATOR {
 				// Collect procedure names
-				meta.addMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures)
+				meta.addIdentifierMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures, true, lexer)
 			}
 		}
 	}

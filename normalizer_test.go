@@ -1960,3 +1960,49 @@ func TestNormalizeMixedQuoteQualifiedIdentifier(t *testing.T) {
 		assertEqual(t, []string{`a."b".c."d-e"`}, metadata.Tables)
 	})
 }
+
+func TestMSSQLMixedQuoteQualifiedMetadataProperty(t *testing.T) {
+	tests := []struct {
+		input      string
+		tables     []string
+		procedures []string
+	}{
+		{input: `SELECT * FROM dbo.[users]`, tables: []string{"dbo.users"}},
+		{input: `SELECT * FROM mydb.dbo.[users]`, tables: []string{"mydb.dbo.users"}},
+		{input: `SELECT * FROM dbo.[users] u JOIN dbo.[orders] o ON u.id = o.user_id`, tables: []string{"dbo.users", "dbo.orders"}},
+		{input: `INSERT INTO dbo.[audit_log] (msg) VALUES ('ok')`, tables: []string{"dbo.audit_log"}},
+		{input: `UPDATE dbo.[accounts] SET balance = 0 WHERE id = 1`, tables: []string{"dbo.accounts"}},
+		{input: `DELETE FROM dbo.[sessions] WHERE id = 1`, tables: []string{"dbo.sessions"}},
+		{input: `SELECT * FROM dbo.[t1], dbo.[t2]`, tables: []string{"dbo.t1", "dbo.t2"}},
+		{input: `SELECT * FROM db.[schema].dbo.[users]`, tables: []string{"db.schema.dbo.users"}},
+		{input: `SELECT * FROM dbo.[t1], dbo.[t2], dbo.[t1]`, tables: []string{"dbo.t1", "dbo.t2"}},
+		{input: `SELECT * FROM dbo.[users], dbo.[`, tables: []string{"dbo.users", "dbo."}},
+		{input: `CREATE PROCEDURE dbo.[sp_get_user] AS SELECT 1`, procedures: []string{"dbo.sp_get_user"}},
+		{input: `CREATE PROC mydb.dbo.[sp_get_user] AS SELECT 1`, procedures: []string{"mydb.dbo.sp_get_user"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			n := NewNormalizer(WithCollectTables(true), WithCollectProcedures(true))
+			_, meta, err := n.Normalize(tt.input, WithDBMS(DBMSSQLServer))
+			assert.NoError(t, err)
+			assert.Equal(t, tt.tables, append([]string(nil), meta.Tables...))
+			assert.Equal(t, tt.procedures, append([]string(nil), meta.Procedures...))
+		})
+	}
+}
+
+func TestMSSQLMixedQuoteMetadataWithReplaceDigits(t *testing.T) {
+	for _, keepQuotes := range []bool{false, true} {
+		n := NewNormalizer(WithCollectTables(true), WithKeepIdentifierQuotation(keepQuotes))
+		o := NewObfuscator(WithReplaceDigits(true))
+		got, meta, err := ObfuscateAndNormalize(`SELECT * FROM dbo12.[t34] WHERE id=56`, o, n, WithDBMS(DBMSSQLServer))
+		assert.NoError(t, err)
+		want := `SELECT * FROM dbo?.t? WHERE id = ?`
+		if keepQuotes {
+			want = `SELECT * FROM dbo?.[t?] WHERE id = ?`
+		}
+		assert.Equal(t, want, got)
+		assert.Equal(t, []string{"dbo?.t?"}, meta.Tables)
+		assert.Equal(t, len("dbo?.t?"), meta.Size)
+	}
+}
