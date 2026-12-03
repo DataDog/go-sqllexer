@@ -1,0 +1,26 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - goheader
+  settings:
+    goheader:
+      values:
+        regexp:
+          year: "202[3-9]|20[3-9][0-9]"
+      template: |-
+        Unless explicitly stated otherwise all files in this repository are licensed
+        under the MIT License.
+        This product includes software developed at Datadog (https://www.datadoghq.com/).
+        Copyright {{ year }}-present Datadog, Inc.
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -QF*
