@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 )
 
 //go:embed testdata/*
@@ -142,7 +140,7 @@ func TestQueriesPerDBMS(t *testing.T) {
 						}
 
 						// Compare the expected output with the actual output
-						assert.Equal(t, output.Expected, got)
+						assertEqual(t, output.Expected, got)
 
 						// Compare the expected statement metadata with the actual statement metadata
 						if output.StatementMetadata != nil {
