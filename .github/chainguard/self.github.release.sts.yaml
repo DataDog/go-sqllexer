@@ -1,0 +1,12 @@
+# Trust policy for .github/workflows/release.yml
+issuer: https://token.actions.githubusercontent.com
+subject_pattern: ^repo:DataDog/go-sqllexer:ref:refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+
+claim_pattern:
+  event_name: ^push$
+  repository: ^DataDog/go-sqllexer$
+  ref: ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+  job_workflow_ref: ^DataDog/go-sqllexer/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$
+
+permissions:
+  contents: write
