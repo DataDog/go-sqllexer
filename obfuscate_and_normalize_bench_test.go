@@ -761,3 +761,47 @@ multiline comment */
 		})
 	}
 }
+
+var featureBenchSink string
+
+func BenchmarkFeatureCoverage(b *testing.B) {
+	obf := NewObfuscator(
+		WithReplaceDigits(true),
+		WithReplaceBoolean(true),
+		WithReplaceNull(true),
+		WithReplacePositionalParameter(true),
+	)
+	norm := NewNormalizer(
+		WithCollectComments(true),
+		WithCollectCommands(true),
+		WithCollectTables(true),
+		WithKeepSQLAlias(false),
+	)
+
+	cases := []struct {
+		name string
+		dbms DBMSType
+		sql  string
+	}{
+		{"PostgresExtract", DBMSPostgres, `SELECT EXTRACT(epoch FROM created_at), EXTRACT(year FROM updated_at) FROM events WHERE id = 42`},
+		{"OracleAltQuote", DBMSOracle, `SELECT col FROM tbl WHERE note = q'[it's a secret]' OR label = nq'{a 'b'}' AND id = :p1`},
+		{"Db2EscapeBackslash", DBMSDB2, `SELECT col FROM tbl WHERE col LIKE '%foo\_%' ESCAPE '\' AND name = 'Bob''s' AND id = 7`},
+		{"MixedQuoteQualifiedIdent", DBMSPostgres, `SELECT s."col-1", a."b".c."d-e" FROM example_schema."orders-hyphen" WHERE id = 42`},
+		{"PrefixedAndSeparatedNumbers", DBMSPostgres, `SELECT * FROM t WHERE flags = 0b1010_1010 AND mode = 0o7_55 AND mask = -0x1F_FF AND total > 1_000.50`},
+	}
+
+	for _, tc := range cases {
+		opt := WithDBMS(tc.dbms)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(tc.sql)))
+			for i := 0; i < b.N; i++ {
+				out, _, err := ObfuscateAndNormalize(tc.sql, obf, norm, opt)
+				if err != nil {
+					b.Fatal(err)
+				}
+				featureBenchSink = out
+			}
+		})
+	}
+}
