@@ -2123,6 +2123,56 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			expectedTables: []string{"orders", "users"},
 		},
 		{
+			name:           "REVOKE in semicolon-less batch does not suppress subsequent FROM or UPDATE",
+			input:          "REVOKE SELECT ON t FROM u SELECT * FROM t2",
+			expectedTables: []string{"t2"},
+		},
+		{
+			name:           "REVOKE with multiple privileges and grantees in semicolon-less batch",
+			input:          "REVOKE SELECT, INSERT, UPDATE, DELETE ON t FROM u1, u2 CASCADE UPDATE t2 SET x = ? SELECT * FROM t3",
+			expectedTables: []string{"t2", "t3"},
+		},
+		{
+			name:           "Nested WITH inside CTE body excludes inner CTEs and preserves outer comma CTEs",
+			input:          "WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) SELECT * FROM a",
+			expectedTables: []string{},
+		},
+		{
+			name:           "Nested multi-CTE inside CTE body followed by outer sibling CTE",
+			input:          "WITH a AS (WITH b AS (SELECT * FROM real_t1), c AS (SELECT * FROM b) SELECT * FROM c), d AS (SELECT * FROM a JOIN real_t2 ON a.id = real_t2.id) SELECT * FROM d",
+			expectedTables: []string{"real_t1", "real_t2"},
+		},
+		{
+			name:           "SQL Server WITH (NOLOCK) inside CTE body does not break sibling CTE",
+			input:          "WITH a AS (SELECT * FROM users WITH (NOLOCK)), b AS (SELECT * FROM a) SELECT * FROM b",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "SQL Server legacy space-less table hints keep table names",
+			input:          "SELECT * FROM dbo.Orders(NOLOCK) o JOIN dbo.Customers(NOLOCK) c ON o.cid = c.id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"dbo.Orders", "dbo.Customers"},
+		},
+		{
+			name:           "SQL Server space-less table hints work in comma table lists, INDEX, and FORCESEEK hints",
+			input:          "SELECT * FROM dbo.Orders(NOLOCK) o, dbo.Customers(ROWLOCK, UPDLOCK) AS c, dbo.Items(INDEX(IX_Items)), dbo.Shipments(FORCESEEK(IX_Ship(order_id))) WHERE o.id = c.id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"dbo.Orders", "dbo.Customers", "dbo.Items", "dbo.Shipments"},
+		},
+		{
+			name:           "SQL Server space-less table hint still excludes table-valued functions",
+			input:          "SELECT * FROM dbo.GetOrders(123) o JOIN dbo.Customers(NOLOCK) c ON o.cid = c.id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"dbo.Customers"},
+		},
+		{
+			name:           "PostgreSQL table-valued function with hint-like argument name stays excluded",
+			input:          "SELECT * FROM get_data(snapshot) JOIN users ON true",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSPostgres)},
+			expectedTables: []string{"users"},
+		},
+		{
 			name:           "PostgreSQL DELETE USING collects comma-separated tables without breaking JOIN USING",
 			input:          "DELETE FROM users u USING orders o, products p WHERE u.id = o.user_id AND o.id IN (SELECT id FROM items JOIN tags USING (id))",
 			expectedTables: []string{"users", "orders", "products", "items", "tags"},
