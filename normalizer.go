@@ -241,14 +241,24 @@ const (
 	metaAfterTableForIfExists
 )
 
+const (
+	stmtInSelect uint8 = 1 << iota
+	stmtInDelete
+	stmtInMerge
+	stmtInRevoke
+	stmtInFetch
+)
+
 type metadataState struct {
-	ctes map[string]struct{} // Lazily initialized when first CTE is confirmed
+	ctes map[string]struct{} // Lazily initialized only when a query defines more than len(inlineCTEs) CTEs
 
 	// Compact bitmask + enum state (packed together for a single-instruction idle check).
 	flags     uint8
 	tableList tableListState
 	cteState  cteParseState
 	cteSawAs  bool
+	stmtFlags uint8
+	cteCount  uint8
 
 	// Parenthesis depth and bitmask for EXTRACT/TRIM/SUBSTRING/OVERLAY calls.
 	// Bit n is set when depth n was opened by a non-table FROM function; depths >= 64 are not tracked.
@@ -258,6 +268,8 @@ type metadataState struct {
 	nonTableFromParens uint64
 
 	pendingCTEName string
+	inlineCTEs     [4]string
+	dbms           DBMSType
 }
 
 func (m *metadataState) isIdle() bool {
@@ -266,6 +278,7 @@ func (m *metadataState) isIdle() bool {
 
 func (m *metadataState) resetStatement() {
 	m.flags = 0
+	m.stmtFlags = 0
 	m.tableList = tableListNone
 	m.parenDepth = 0
 	m.nonTableFromParens = 0
@@ -276,11 +289,107 @@ func (m *metadataState) resetStatement() {
 	m.cteBodyEndDepth = 0
 }
 
+func (m *metadataState) updateStmtFlags(token *Token) {
+	if m.stmtFlags&stmtInRevoke != 0 {
+		// Privilege names inside REVOKE (SELECT, INSERT, UPDATE, DELETE, TRUNCATE)
+		// are COMMAND tokens and must not clear stmtInRevoke before ';'.
+		return
+	}
+	switch len(token.Value) {
+	case 4:
+		if strings.EqualFold(token.Value, "JOIN") {
+			return
+		}
+	case 5:
+		if strings.EqualFold(token.Value, "MERGE") {
+			m.stmtFlags = stmtInMerge
+			return
+		}
+		if strings.EqualFold(token.Value, "CLONE") {
+			return
+		}
+	case 6:
+		if strings.EqualFold(token.Value, "SELECT") {
+			m.stmtFlags = stmtInSelect
+			return
+		}
+		if strings.EqualFold(token.Value, "DELETE") {
+			m.stmtFlags = stmtInDelete
+			return
+		}
+		if strings.EqualFold(token.Value, "REVOKE") {
+			m.stmtFlags = stmtInRevoke
+			return
+		}
+	case 13:
+		if strings.EqualFold(token.Value, "STRAIGHT_JOIN") {
+			return
+		}
+	}
+	m.stmtFlags = 0
+}
+
+func isFetchPredecessor(lastValueToken *LastValueToken) bool {
+	if lastValueToken == nil {
+		return true
+	}
+	switch lastValueToken.Type {
+	case PUNCTUATION:
+		return lastValueToken.Value == ";"
+	case COMMAND:
+		return len(lastValueToken.Value) == 5 && strings.EqualFold(lastValueToken.Value, "BEGIN")
+	case KEYWORD:
+		return len(lastValueToken.Value) == 4 && strings.EqualFold(lastValueToken.Value, "ELSE")
+	case IDENT:
+		switch len(lastValueToken.Value) {
+		case 2:
+			return strings.EqualFold(lastValueToken.Value, "DO")
+		case 4:
+			return strings.EqualFold(lastValueToken.Value, "LOOP") || strings.EqualFold(lastValueToken.Value, "THEN")
+		}
+	}
+	return false
+}
+
+func (m *metadataState) isTableIndicatorToken(token *Token) bool {
+	return token.isTableIndicator ||
+		(m.stmtFlags&(stmtInDelete|stmtInMerge) != 0 && token.Type == KEYWORD &&
+			len(token.Value) == 5 && strings.EqualFold(token.Value, "USING"))
+}
+
+func (m *metadataState) openParen(lastValueToken *LastValueToken) {
+	m.parenDepth++
+	if lastValueToken != nil && (lastValueToken.Type == FUNCTION || lastValueToken.Type == IDENT) &&
+		m.parenDepth < 64 && isNonTableFromFunction(lastValueToken.Value) {
+		m.nonTableFromParens |= 1 << uint(m.parenDepth)
+	}
+}
+
+func (m *metadataState) closeParen() {
+	if m.parenDepth < 64 {
+		m.nonTableFromParens &^= 1 << uint(m.parenDepth)
+	}
+	if m.parenDepth > 0 {
+		m.parenDepth--
+	}
+	if m.cteState == cteInBody && m.parenDepth == m.cteBodyEndDepth {
+		m.cteState = cteAfterBody
+	}
+}
+
 func (m *metadataState) inNonTableFromParens() bool {
 	return m.parenDepth > 0 && m.parenDepth < 64 && m.nonTableFromParens&(1<<uint(m.parenDepth)) != 0
 }
 
 func (m *metadataState) isCTE(name string) bool {
+	if m.cteCount == 0 {
+		return false
+	}
+	for i := uint8(0); i < m.cteCount; i++ {
+		if strings.EqualFold(m.inlineCTEs[i], name) {
+			return true
+		}
+	}
 	if len(m.ctes) == 0 {
 		return false
 	}
@@ -289,8 +398,18 @@ func (m *metadataState) isCTE(name string) bool {
 }
 
 func (m *metadataState) addCTE(name string) {
+	for i := uint8(0); i < m.cteCount; i++ {
+		if strings.EqualFold(m.inlineCTEs[i], name) {
+			return
+		}
+	}
+	if int(m.cteCount) < len(m.inlineCTEs) {
+		m.inlineCTEs[m.cteCount] = name
+		m.cteCount++
+		return
+	}
 	if m.ctes == nil {
-		m.ctes = make(map[string]struct{}, 2)
+		m.ctes = make(map[string]struct{}, 4)
 	}
 	m.ctes[strings.ToLower(name)] = struct{}{}
 }
@@ -381,10 +500,12 @@ func (m *metadataState) classifyTableIndicator(token *Token, lastValueToken *Las
 			//   - MySQL: INSERT ... ON DUPLICATE KEY UPDATE col = ?
 			//   - Postgres/SQLite: INSERT ... ON CONFLICT DO UPDATE SET ...
 			//   - Row locking: SELECT ... FOR UPDATE [NOWAIT | SKIP LOCKED]
-			if lastValueToken != nil &&
+			//   - Foreign key / trigger clauses: ON UPDATE CASCADE | RESTRICT | NO ACTION
+			if m.stmtFlags&stmtInRevoke != 0 || (lastValueToken != nil &&
 				(strings.EqualFold(lastValueToken.Value, "KEY") ||
 					strings.EqualFold(lastValueToken.Value, "DO") ||
-					strings.EqualFold(lastValueToken.Value, "FOR")) {
+					strings.EqualFold(lastValueToken.Value, "FOR") ||
+					strings.EqualFold(lastValueToken.Value, "ON"))) {
 				return 0
 			}
 			return metaPrevTableIndicator | metaPrevAllowsTableList
@@ -395,8 +516,9 @@ func (m *metadataState) classifyTableIndicator(token *Token, lastValueToken *Las
 		switch len(token.Value) {
 		case 4:
 			if strings.EqualFold(token.Value, "FROM") {
-				// Exclude EXTRACT/TRIM/SUBSTRING/OVERLAY(... FROM expr) and IS [NOT] DISTINCT FROM expr.
-				if m.inNonTableFromParens() {
+				// Exclude EXTRACT/TRIM/SUBSTRING/OVERLAY(... FROM expr),
+				// IS [NOT] DISTINCT FROM expr, REVOKE ... FROM role, and FETCH ... FROM cursor.
+				if m.inNonTableFromParens() || m.stmtFlags&(stmtInRevoke|stmtInFetch) != 0 {
 					return 0
 				}
 				if lastValueToken != nil && lastValueToken.Type == KEYWORD && strings.EqualFold(lastValueToken.Value, "DISTINCT") {
@@ -405,7 +527,12 @@ func (m *metadataState) classifyTableIndicator(token *Token, lastValueToken *Las
 				return metaPrevTableIndicator | metaPrevAllowsTableList
 			}
 			if strings.EqualFold(token.Value, "INTO") {
-				// Exclude Oracle PL/SQL BULK COLLECT INTO v1, v2.
+				// Exclude cursor FETCH ... INTO var, Oracle PL/SQL BULK COLLECT INTO v1, v2,
+				// and Oracle/MySQL SELECT ... INTO var (neither dialect supports SELECT INTO table).
+				if m.stmtFlags&stmtInFetch != 0 ||
+					(m.stmtFlags&stmtInSelect != 0 && (m.dbms == DBMSOracle || m.dbms == DBMSMySQL)) {
+					return 0
+				}
 				if lastValueToken != nil && strings.EqualFold(lastValueToken.Value, "COLLECT") {
 					return 0
 				}
@@ -428,6 +555,15 @@ func (m *metadataState) classifyTableIndicator(token *Token, lastValueToken *Las
 		case 5:
 			if strings.EqualFold(token.Value, "TABLE") {
 				return metaPrevTableIndicator | metaPrevAllowsTableList | metaPrevAllowsFuncAsTable | metaAfterTableForIfExists
+			}
+			if strings.EqualFold(token.Value, "USING") {
+				if m.stmtFlags&stmtInDelete != 0 {
+					return metaPrevTableIndicator | metaPrevAllowsTableList
+				}
+				if m.stmtFlags&stmtInMerge != 0 {
+					return metaPrevTableIndicator
+				}
+				return 0
 			}
 		case 6:
 			if strings.EqualFold(token.Value, "EXISTS") {
@@ -477,7 +613,7 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 	var groupablePlaceholder groupablePlaceholder
 	var headState headState
 	var colonCtx colonContext
-	var metaState metadataState
+	metaState := metadataState{dbms: lexer.config.DBMS}
 
 	var lastValueToken *LastValueToken
 	collectMeta := n.shouldCollectMetadata()
@@ -555,7 +691,16 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 	// need no state updates at all.
 	if state.isIdle() {
 		switch token.Type {
-		case IDENT, FUNCTION:
+		case IDENT:
+			if n.config.CollectTables && len(token.Value) == 5 && (token.Value[0] == 'F' || token.Value[0] == 'f') &&
+				strings.EqualFold(token.Value, "FETCH") && isFetchPredecessor(lastValueToken) {
+				state.stmtFlags = stmtInFetch
+			}
+			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
+				meta.addMetadata(token.Value, meta.proceduresSet, &statementMetadata.Procedures)
+			}
+			return
+		case FUNCTION:
 			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
 				meta.addMetadata(token.Value, meta.proceduresSet, &statementMetadata.Procedures)
 			}
@@ -574,12 +719,15 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 			if n.config.CollectCommands {
 				meta.addMetadata(strings.ToUpper(token.Value), meta.commandsSet, &statementMetadata.Commands)
 			}
-			if n.config.CollectTables && token.isTableIndicator {
-				state.flags = state.classifyTableIndicator(token, lastValueToken, false)
+			if n.config.CollectTables {
+				state.updateStmtFlags(token)
+				if token.isTableIndicator {
+					state.flags = state.classifyTableIndicator(token, lastValueToken, false)
+				}
 			}
 			return
 		case KEYWORD:
-			if n.config.CollectTables && token.isTableIndicator {
+			if n.config.CollectTables && state.isTableIndicatorToken(token) {
 				state.flags = state.classifyTableIndicator(token, lastValueToken, false)
 			}
 			return
@@ -589,21 +737,9 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 			}
 			switch token.Value {
 			case "(":
-				state.parenDepth++
-				if lastValueToken != nil && lastValueToken.Type == FUNCTION &&
-					state.parenDepth < 64 && isNonTableFromFunction(lastValueToken.Value) {
-					state.nonTableFromParens |= 1 << uint(state.parenDepth)
-				}
+				state.openParen(lastValueToken)
 			case ")":
-				if state.parenDepth < 64 {
-					state.nonTableFromParens &^= 1 << uint(state.parenDepth)
-				}
-				if state.parenDepth > 0 {
-					state.parenDepth--
-				}
-				if state.cteState == cteInBody && state.parenDepth == state.cteBodyEndDepth {
-					state.cteState = cteAfterBody
-				}
+				state.closeParen()
 			case ";":
 				state.resetStatement()
 			}
@@ -677,27 +813,16 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 			}
 		case "(":
 			state.tableList = tableListNone
-			state.parenDepth++
-			if lastValueToken != nil && lastValueToken.Type == FUNCTION &&
-				state.parenDepth < 64 && isNonTableFromFunction(lastValueToken.Value) {
-				state.nonTableFromParens |= 1 << uint(state.parenDepth)
-			}
+			state.openParen(lastValueToken)
 		case ")":
 			state.tableList = tableListNone
-			if state.parenDepth < 64 {
-				state.nonTableFromParens &^= 1 << uint(state.parenDepth)
-			}
-			if state.parenDepth > 0 {
-				state.parenDepth--
-			}
-			if state.cteState == cteInBody && state.parenDepth == state.cteBodyEndDepth {
-				state.cteState = cteAfterBody
-			}
+			state.closeParen()
 		default:
 			state.tableList = tableListNone
 		}
 	case COMMAND:
 		state.tableList = tableListNone
+		state.updateStmtFlags(token)
 		if n.config.CollectCommands {
 			meta.addMetadata(strings.ToUpper(token.Value), meta.commandsSet, &statementMetadata.Commands)
 		}
@@ -711,7 +836,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		state.tableList = tableListNone
 	}
 
-	if token.isTableIndicator {
+	if state.isTableIndicatorToken(token) {
 		state.flags = state.classifyTableIndicator(token, lastValueToken, wasExpectTable)
 	} else if state.flags&metaAfterTableForIfExists != 0 && token.Type == KEYWORD &&
 		((len(token.Value) == 2 && strings.EqualFold(token.Value, "IF")) ||

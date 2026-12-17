@@ -4,8 +4,8 @@
       {
         "expected": "CREATE PROCEDURE GetTotalOrders ( OUT total INT ) BEGIN SELECT COUNT ( * ) INTO total FROM orders; END",
         "statement_metadata": {
-          "size": 42,
-          "tables": ["total", "orders"],
+          "size": 37,
+          "tables": ["orders"],
           "commands": ["CREATE", "BEGIN", "SELECT"],
           "comments": [],
           "procedures": ["GetTotalOrders"]

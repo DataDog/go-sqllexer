@@ -4,8 +4,8 @@
       {
         "expected": "CREATE PROCEDURE ProcessOrders ( ) BEGIN DECLARE done INT DEFAULT ?; DECLARE a INT; DECLARE cur? CURSOR FOR SELECT id FROM orders WHERE status = ?; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = ?; OPEN cur?; read_loop : LOOP FETCH cur? INTO a; IF done THEN LEAVE read_loop; END IF; UPDATE orders SET status = ? WHERE id = a; END LOOP; CLOSE cur?; END",
         "statement_metadata": {
-          "size": 43,
-          "tables": ["orders", "a"],
+          "size": 42,
+          "tables": ["orders"],
           "commands": ["CREATE", "BEGIN", "SELECT", "UPDATE"],
           "comments": [],
           "procedures": ["ProcessOrders"]

@@ -276,11 +276,11 @@ multiline comment */
 			input:    `REVOKE ALL ON SCHEMA datadog FROM datadog`,
 			expected: "REVOKE ALL ON SCHEMA datadog FROM datadog",
 			statementMetadata: StatementMetadata{
-				Tables:     []string{"datadog"},
+				Tables:     []string{},
 				Comments:   []string{},
 				Commands:   []string{"REVOKE"},
 				Procedures: []string{},
-				Size:       13,
+				Size:       6,
 			},
 		},
 		{
@@ -2025,6 +2025,11 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			expectedTables: []string{"users"},
 		},
 		{
+			name:           "EXTRACT, TRIM, SUBSTRING, and OVERLAY with space before paren do not collect expressions",
+			input:          "SELECT EXTRACT (EPOCH FROM created_at), TRIM (BOTH ? FROM col_a), SUBSTRING (col_b FROM ? FOR ?), OVERLAY (col_c PLACING ? FROM ? FOR ?) FROM events",
+			expectedTables: []string{"events"},
+		},
+		{
 			name:           "ALTER TABLE ADD/DROP COLUMN IF NOT EXISTS does not collect columns",
 			input:          "ALTER TABLE se_tooling.tse_ticket ADD COLUMN IF NOT EXISTS priority_level TEXT, ADD COLUMN IF NOT EXISTS impact TEXT, DROP COLUMN IF EXISTS legacy_col",
 			expectedTables: []string{"se_tooling.tse_ticket"},
@@ -2070,6 +2075,11 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			expectedTables: []string{"nodes"},
 		},
 		{
+			name:           "More than four CTEs overflow inline storage into map cleanly",
+			input:          "WITH c1 AS (SELECT * FROM t1), c2 AS (SELECT * FROM c1), c3 AS (SELECT * FROM c2), c4 AS (SELECT * FROM c3), C5 AS (SELECT * FROM c4), c6 AS (SELECT * FROM c5 JOIN t2 ON c5.id = t2.id) SELECT * FROM c6",
+			expectedTables: []string{"t1", "t2"},
+		},
+		{
 			name:           "Comma-separated FROM tables with aliases, AS, and ONLY",
 			input:          "SELECT * FROM ONLY events e, tickets AS t, ONLY users u WHERE e.id = t.event_id AND u.id = t.user_id",
 			expectedTables: []string{"events", "tickets", "users"},
@@ -2083,6 +2093,49 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			name:           "FETCH FIRST ROWS ONLY does not treat ONLY as table indicator",
 			input:          "SELECT * FROM users FETCH FIRST ? ROWS ONLY",
 			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Cursor FETCH FROM and FETCH INTO do not collect cursor or variables",
+			input:          "OPEN cur; FETCH NEXT FROM order_cursor INTO v_id; LOOP FETCH cur INTO a; END LOOP; SELECT fetch FROM users",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Oracle SELECT INTO variable does not collect target variable",
+			input:          "SELECT COUNT(*) INTO total FROM orders",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSOracle)},
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "MySQL SELECT INTO variable does not collect target variable",
+			input:          "SELECT COUNT(*) INTO total FROM orders",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSMySQL)},
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "SQL Server SELECT INTO still collects target table",
+			input:          "SELECT * INTO new_orders FROM orders WHERE status = ?",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"new_orders", "orders"},
+		},
+		{
+			name:           "REVOKE ON TABLE collects table but not grantee after FROM",
+			input:          "REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE orders FROM app_role; SELECT * FROM users",
+			expectedTables: []string{"orders", "users"},
+		},
+		{
+			name:           "PostgreSQL DELETE USING collects comma-separated tables without breaking JOIN USING",
+			input:          "DELETE FROM users u USING orders o, products p WHERE u.id = o.user_id AND o.id IN (SELECT id FROM items JOIN tags USING (id))",
+			expectedTables: []string{"users", "orders", "products", "items", "tags"},
+		},
+		{
+			name:           "MERGE INTO target USING source collects both tables",
+			input:          "MERGE INTO orders AS target USING incoming_orders AS source ON target.id = source.id WHEN MATCHED THEN UPDATE SET status = source.status",
+			expectedTables: []string{"orders", "incoming_orders"},
+		},
+		{
+			name:           "Foreign key ON UPDATE CASCADE does not collect CASCADE as table",
+			input:          "CREATE TABLE orders (id INT, user_id INT REFERENCES users (id) ON UPDATE CASCADE)",
+			expectedTables: []string{"orders"},
 		},
 		{
 			name:           "Truncated queries with partial clauses do not panic",
