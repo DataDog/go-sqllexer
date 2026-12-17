@@ -22,67 +22,92 @@ type obfuscatorConfig struct {
 
 type obfuscatorOption func(*obfuscatorConfig)
 
+var (
+	optReplaceDigitsTrue               = func(c *obfuscatorConfig) { c.ReplaceDigits = true }
+	optReplaceDigitsFalse              = func(c *obfuscatorConfig) { c.ReplaceDigits = false }
+	optReplacePositionalParameterTrue  = func(c *obfuscatorConfig) { c.ReplacePositionalParameter = true }
+	optReplacePositionalParameterFalse = func(c *obfuscatorConfig) { c.ReplacePositionalParameter = false }
+	optReplaceBooleanTrue              = func(c *obfuscatorConfig) { c.ReplaceBoolean = true }
+	optReplaceBooleanFalse             = func(c *obfuscatorConfig) { c.ReplaceBoolean = false }
+	optReplaceNullTrue                 = func(c *obfuscatorConfig) { c.ReplaceNull = true }
+	optReplaceNullFalse                = func(c *obfuscatorConfig) { c.ReplaceNull = false }
+	optKeepISPredicateTrue             = func(c *obfuscatorConfig) { c.KeepISPredicate = true }
+	optKeepISPredicateFalse            = func(c *obfuscatorConfig) { c.KeepISPredicate = false }
+	optDollarQuotedFuncTrue            = func(c *obfuscatorConfig) { c.DollarQuotedFunc = true }
+	optDollarQuotedFuncFalse           = func(c *obfuscatorConfig) { c.DollarQuotedFunc = false }
+	optKeepJsonPathTrue                = func(c *obfuscatorConfig) { c.KeepJsonPath = true }
+	optKeepJsonPathFalse               = func(c *obfuscatorConfig) { c.KeepJsonPath = false }
+	optReplaceBindParameterTrue        = func(c *obfuscatorConfig) { c.ReplaceBindParameter = true }
+	optReplaceBindParameterFalse       = func(c *obfuscatorConfig) { c.ReplaceBindParameter = false }
+)
+
 func WithReplaceDigits(replaceDigits bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.ReplaceDigits = replaceDigits
+	if replaceDigits {
+		return optReplaceDigitsTrue
 	}
+	return optReplaceDigitsFalse
 }
 
 func WithReplacePositionalParameter(replacePositionalParameter bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.ReplacePositionalParameter = replacePositionalParameter
+	if replacePositionalParameter {
+		return optReplacePositionalParameterTrue
 	}
+	return optReplacePositionalParameterFalse
 }
 
 func WithReplaceBoolean(replaceBoolean bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.ReplaceBoolean = replaceBoolean
+	if replaceBoolean {
+		return optReplaceBooleanTrue
 	}
+	return optReplaceBooleanFalse
 }
 
 func WithReplaceNull(replaceNull bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.ReplaceNull = replaceNull
+	if replaceNull {
+		return optReplaceNullTrue
 	}
+	return optReplaceNullFalse
 }
 
 // WithKeepISPredicate preserves PostgreSQL TRUE, FALSE, and NULL after IS or IS NOT.
 // The option is disabled by default and does not change other literal handling.
 func WithKeepISPredicate(keepISPredicate bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.KeepISPredicate = keepISPredicate
+	if keepISPredicate {
+		return optKeepISPredicateTrue
 	}
+	return optKeepISPredicateFalse
 }
 
 func WithDollarQuotedFunc(dollarQuotedFunc bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.DollarQuotedFunc = dollarQuotedFunc
+	if dollarQuotedFunc {
+		return optDollarQuotedFuncTrue
 	}
+	return optDollarQuotedFuncFalse
 }
 
 func WithKeepJsonPath(keepJsonPath bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.KeepJsonPath = keepJsonPath
+	if keepJsonPath {
+		return optKeepJsonPathTrue
 	}
+	return optKeepJsonPathFalse
 }
 
 func WithReplaceBindParameter(replaceBindParameter bool) obfuscatorOption {
-	return func(c *obfuscatorConfig) {
-		c.ReplaceBindParameter = replaceBindParameter
+	if replaceBindParameter {
+		return optReplaceBindParameterTrue
 	}
+	return optReplaceBindParameterFalse
 }
 
 type Obfuscator struct {
-	config *obfuscatorConfig
+	config obfuscatorConfig
 }
 
 func NewObfuscator(opts ...obfuscatorOption) *Obfuscator {
-	obfuscator := &Obfuscator{
-		config: &obfuscatorConfig{},
-	}
+	obfuscator := &Obfuscator{}
 
 	for _, opt := range opts {
-		opt(obfuscator.config)
+		opt(&obfuscator.config)
 	}
 
 	return obfuscator
@@ -99,10 +124,8 @@ func (o *Obfuscator) Obfuscate(input string, lexerOpts ...lexerOption) string {
 	var obfuscatedSQL strings.Builder
 	obfuscatedSQL.Grow(len(input))
 
-	lexer := New(
-		input,
-		lexerOpts...,
-	)
+	var lexer Lexer
+	initLexer(&lexer, input, lexerOpts)
 
 	var lastValueToken *LastValueToken
 	var ec extractContext
@@ -126,7 +149,7 @@ func (o *Obfuscator) Obfuscate(input string, lexerOpts ...lexerOption) string {
 		ec.update(token)
 	}
 
-	return strings.Clone(strings.TrimSpace(obfuscatedSQL.String()))
+	return shrinkBuilderString(&obfuscatedSQL, strings.TrimSpace(obfuscatedSQL.String()))
 }
 
 func (o *Obfuscator) ObfuscateTokenValue(token *Token, lastValueToken *LastValueToken, lexerOpts ...lexerOption) {

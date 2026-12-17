@@ -2048,3 +2048,263 @@ func TestLexerMixedQuoteQualifiedIdentifier(t *testing.T) {
 		})
 	}
 }
+
+func TestOptionsBehaviorAndZeroAllocs(t *testing.T) {
+	t.Run("obfuscator options toggle both ways", func(t *testing.T) {
+		o := NewObfuscator(
+			WithReplaceDigits(true),
+			WithReplacePositionalParameter(true),
+			WithReplaceBoolean(true),
+			WithReplaceNull(true),
+			WithKeepISPredicate(true),
+			WithDollarQuotedFunc(true),
+			WithKeepJsonPath(true),
+			WithReplaceBindParameter(true),
+		)
+		wantTrue := obfuscatorConfig{
+			ReplaceDigits:              true,
+			ReplacePositionalParameter: true,
+			ReplaceBoolean:             true,
+			ReplaceNull:                true,
+			KeepISPredicate:            true,
+			DollarQuotedFunc:           true,
+			KeepJsonPath:               true,
+			ReplaceBindParameter:       true,
+		}
+		assertEqual(t, wantTrue, o.config)
+
+		oFalse := NewObfuscator(
+			WithReplaceDigits(true), WithReplaceDigits(false),
+			WithReplacePositionalParameter(true), WithReplacePositionalParameter(false),
+			WithReplaceBoolean(true), WithReplaceBoolean(false),
+			WithReplaceNull(true), WithReplaceNull(false),
+			WithKeepISPredicate(true), WithKeepISPredicate(false),
+			WithDollarQuotedFunc(true), WithDollarQuotedFunc(false),
+			WithKeepJsonPath(true), WithKeepJsonPath(false),
+			WithReplaceBindParameter(true), WithReplaceBindParameter(false),
+		)
+		assertEqual(t, obfuscatorConfig{}, oFalse.config)
+	})
+
+	t.Run("normalizer options toggle both ways", func(t *testing.T) {
+		n := NewNormalizer(
+			WithCollectTables(true),
+			WithCollectCommands(true),
+			WithCollectComments(true),
+			WithKeepSQLAlias(true),
+			WithUppercaseKeywords(true),
+			WithCollectProcedures(true),
+			WithRemoveSpaceBetweenParentheses(true),
+			WithKeepTrailingSemicolon(true),
+			WithKeepIdentifierQuotation(true),
+		)
+		wantTrue := normalizerConfig{
+			CollectTables:                 true,
+			CollectCommands:               true,
+			CollectComments:               true,
+			KeepSQLAlias:                  true,
+			UppercaseKeywords:             true,
+			CollectProcedure:              true,
+			RemoveSpaceBetweenParentheses: true,
+			KeepTrailingSemicolon:         true,
+			KeepIdentifierQuotation:       true,
+		}
+		assertEqual(t, wantTrue, n.config)
+
+		nFalse := NewNormalizer(
+			WithCollectTables(true), WithCollectTables(false),
+			WithCollectCommands(true), WithCollectCommands(false),
+			WithCollectComments(true), WithCollectComments(false),
+			WithKeepSQLAlias(true), WithKeepSQLAlias(false),
+			WithUppercaseKeywords(true), WithUppercaseKeywords(false),
+			WithCollectProcedures(true), WithCollectProcedures(false),
+			WithRemoveSpaceBetweenParentheses(true), WithRemoveSpaceBetweenParentheses(false),
+			WithKeepTrailingSemicolon(true), WithKeepTrailingSemicolon(false),
+			WithKeepIdentifierQuotation(true), WithKeepIdentifierQuotation(false),
+		)
+		assertEqual(t, normalizerConfig{}, nFalse.config)
+	})
+
+	t.Run("WithDBMS resolves canonical names, aliases, empty, and custom", func(t *testing.T) {
+		cases := []struct {
+			in   DBMSType
+			want DBMSType
+		}{
+			{"", ""},
+			{DBMSSQLServer, DBMSSQLServer},
+			{DBMSSQLServerAlias1, DBMSSQLServer},
+			{DBMSSQLServerAlias2, DBMSSQLServer},
+			{DBMSPostgres, DBMSPostgres},
+			{DBMSPostgresAlias1, DBMSPostgres},
+			{DBMSMySQL, DBMSMySQL},
+			{DBMSOracle, DBMSOracle},
+			{DBMSDB2, DBMSDB2},
+			{DBMSSnowflake, DBMSSnowflake},
+			{"custom_db", "custom_db"},
+		}
+		for _, tc := range cases {
+			var cfg LexerConfig
+			WithDBMS(tc.in)(&cfg)
+			assertEqual(t, tc.want, cfg.DBMS)
+		}
+	})
+
+	t.Run("option constructors do not allocate", func(t *testing.T) {
+		var obfOpt obfuscatorOption
+		var normOpt normalizerOption
+		var lexOpt lexerOption
+		allocs := testing.AllocsPerRun(100, func() {
+			obfOpt = WithReplaceDigits(true)
+			obfOpt = WithReplacePositionalParameter(false)
+			obfOpt = WithReplaceBoolean(true)
+			obfOpt = WithReplaceNull(false)
+			obfOpt = WithKeepISPredicate(true)
+			obfOpt = WithDollarQuotedFunc(false)
+			obfOpt = WithKeepJsonPath(true)
+			obfOpt = WithReplaceBindParameter(false)
+
+			normOpt = WithCollectTables(true)
+			normOpt = WithCollectCommands(false)
+			normOpt = WithCollectComments(true)
+			normOpt = WithKeepSQLAlias(false)
+			normOpt = WithUppercaseKeywords(true)
+			normOpt = WithCollectProcedures(false)
+			normOpt = WithRemoveSpaceBetweenParentheses(true)
+			normOpt = WithKeepTrailingSemicolon(false)
+			normOpt = WithKeepIdentifierQuotation(true)
+
+			lexOpt = WithDBMS("")
+			lexOpt = WithDBMS(DBMSPostgres)
+			lexOpt = WithDBMS(DBMSPostgresAlias1)
+			lexOpt = WithDBMS(DBMSSQLServer)
+			lexOpt = WithDBMS(DBMSSQLServerAlias1)
+			lexOpt = WithDBMS(DBMSSQLServerAlias2)
+			lexOpt = WithDBMS(DBMSMySQL)
+			lexOpt = WithDBMS(DBMSOracle)
+			lexOpt = WithDBMS(DBMSDB2)
+			lexOpt = WithDBMS(DBMSSnowflake)
+		})
+		if obfOpt == nil || normOpt == nil || lexOpt == nil {
+			t.Fatal("unexpected nil option")
+		}
+		if allocs != 0 {
+			t.Errorf("expected 0 allocs for option constructors, got %v", allocs)
+		}
+	})
+}
+
+func TestLexerFastPathEdgeCases(t *testing.T) {
+	t.Run("unicode number stops unquoted identifier", func(t *testing.T) {
+		lexer := New("foo²")
+		tok := lexer.Scan()
+		assertEqual(t, IDENT, tok.Type)
+		assertEqual(t, "foo", tok.Value)
+
+		tok = lexer.Scan()
+		assertEqual(t, UNKNOWN, tok.Type)
+		assertEqual(t, "²", tok.Value)
+
+		assertEqual(t, EOF, lexer.Scan().Type)
+	})
+
+	t.Run("commandIdx is cleared on subsequent non-command tokens", func(t *testing.T) {
+		lexer := New("SELECT foo")
+		tok := lexer.Scan()
+		assertEqual(t, COMMAND, tok.Type)
+		if tok.commandIdx == 0 {
+			t.Fatalf("expected non-zero commandIdx for SELECT")
+		}
+
+		tok = lexer.Scan()
+		assertEqual(t, SPACE, tok.Type)
+		assertEqual(t, uint8(0), tok.commandIdx)
+
+		tok = lexer.Scan()
+		assertEqual(t, IDENT, tok.Type)
+		assertEqual(t, uint8(0), tok.commandIdx)
+	})
+
+	t.Run("embedded NUL byte stops string and quoted identifier like EOF", func(t *testing.T) {
+		lexer := New("'abc\x00def'")
+		tok := lexer.Scan()
+		assertEqual(t, INCOMPLETE_STRING, tok.Type)
+		assertEqual(t, "'abc", tok.Value)
+		assertEqual(t, EOF, lexer.Scan().Type)
+
+		qLexer := New("\"abc\x00def\"")
+		tok = qLexer.Scan()
+		assertEqual(t, ERROR, tok.Type)
+		assertEqual(t, "\"abc", tok.Value)
+		assertEqual(t, false, tok.hasQuotes)
+		assertEqual(t, EOF, qLexer.Scan().Type)
+	})
+
+	t.Run("truncated UTF-8 inside quoted identifier terminates without panic", func(t *testing.T) {
+		lexer := New("\"\xc3")
+		tok := lexer.Scan()
+		assertEqual(t, ERROR, tok.Type)
+		assertEqual(t, false, tok.hasQuotes)
+		assertEqual(t, EOF, lexer.Scan().Type)
+	})
+
+	t.Run("keyword followed by non-ASCII UTF-8 rune", func(t *testing.T) {
+		// Keyword followed by a Unicode letter stays a single IDENT.
+		lexer := New("SELECTü")
+		tok := lexer.Scan()
+		assertEqual(t, IDENT, tok.Type)
+		assertEqual(t, "SELECTü", tok.Value)
+		assertEqual(t, EOF, lexer.Scan().Type)
+
+		// Keyword followed by a Unicode number stops before the non-letter rune.
+		lexer2 := New("SELECT²")
+		tok = lexer2.Scan()
+		assertEqual(t, IDENT, tok.Type)
+		assertEqual(t, "SELECT", tok.Value)
+		tok = lexer2.Scan()
+		assertEqual(t, UNKNOWN, tok.Type)
+		assertEqual(t, "²", tok.Value)
+		assertEqual(t, EOF, lexer2.Scan().Type)
+	})
+
+	t.Run("mysql spaced qualified identifier with unclosed backtick emits ERROR", func(t *testing.T) {
+		lexer := New("`db` . `unclosed", WithDBMS(DBMSMySQL))
+		tok := lexer.Scan()
+		assertEqual(t, ERROR, tok.Type)
+		assertEqual(t, EOF, lexer.Scan().Type)
+	})
+
+	t.Run("embedded NUL byte after escaped quote emits STRING", func(t *testing.T) {
+		lexer := New("'abc\\'\x00def'")
+		tok := lexer.Scan()
+		assertEqual(t, STRING, tok.Type)
+		assertEqual(t, "'abc\\'", tok.Value)
+		assertEqual(t, EOF, lexer.Scan().Type)
+	})
+}
+
+func TestTokenValueCopyAndObfuscateTokenValue(t *testing.T) {
+	query := "SELECT id, 'secret', 42, TRUE, NULL FROM users WHERE name = 'alice'"
+	lexer := New(query, WithDBMS(DBMSPostgres))
+
+	var tokens []Token
+	for {
+		tok := lexer.Scan()
+		if tok.Type == EOF {
+			break
+		}
+		tokens = append(tokens, *tok)
+	}
+
+	obf := NewObfuscator(
+		WithReplaceDigits(false),
+		WithReplaceBoolean(true),
+		WithReplaceNull(true),
+	)
+	var out string
+	for i := range tokens {
+		obf.ObfuscateTokenValue(&tokens[i], nil, WithDBMS(DBMSPostgres))
+		out += tokens[i].Value
+	}
+
+	assertEqual(t, "SELECT id, ?, ?, ?, ? FROM users WHERE name = ?", out)
+}
