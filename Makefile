@@ -1,4 +1,4 @@
-.PHONY: build clean install test help
+.PHONY: build clean install test bench bench-gate help
 
 # Binary name
 BINARY_NAME=sqllexer
@@ -30,10 +30,19 @@ bench:
 	@echo "Running benchmarks..."
 	go test -bench=. -benchmem ./...
 
+# Run interleaved performance gate locally against base ref and latest stable tag
+# Override defaults as needed, e.g.: make bench-gate BENCH='^BenchmarkNormalizer' ROUNDS=6 BENCHTIME=200ms
+BASE ?= origin/main
+BENCH ?= .
+ROUNDS ?= 6
+BENCHTIME ?= 250ms
+bench-gate:
+	go run ./tools/benchgate run -base "$(BASE)" -release auto -bench "$(BENCH)" -benchtime "$(BENCHTIME)" -rounds "$(ROUNDS)" -out-dir bench -json-dir bench
+
 # Clean build artifacts
 clean:
 	@echo "Cleaning build artifacts..."
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR) bench
 
 # Show help
 help:
@@ -42,5 +51,6 @@ help:
 	@echo "  install     - Install binary to GOPATH/bin"
 	@echo "  test        - Run tests"
 	@echo "  bench       - Run benchmarks"
+	@echo "  bench-gate  - Run interleaved benchmark regression gate"
 	@echo "  clean       - Clean build artifacts"
 	@echo "  help        - Show this help message" 
