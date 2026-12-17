@@ -198,6 +198,484 @@ func isCastFunction(name string) bool {
 	return false
 }
 
+// isNonTableFromFunction reports whether name is a SQL function whose FROM
+// keyword introduces an input expression rather than a table list
+// (e.g. EXTRACT(EPOCH FROM ts), TRIM(BOTH ' ' FROM col), SUBSTRING(s FROM 1 FOR 3),
+// OVERLAY(s PLACING 'x' FROM 2 FOR 3)).
+func isNonTableFromFunction(name string) bool {
+	switch len(name) {
+	case 4:
+		return strings.EqualFold(name, "TRIM")
+	case 7:
+		return strings.EqualFold(name, "EXTRACT") || strings.EqualFold(name, "OVERLAY")
+	case 9:
+		return strings.EqualFold(name, "SUBSTRING")
+	}
+	return false
+}
+
+// isMSSQLTableHint reports whether name is a SQL Server table hint that can appear
+// inside legacy space-less hint syntax such as dbo.Orders(NOLOCK) or dbo.Orders(INDEX(IX_1)).
+func isMSSQLTableHint(name string) bool {
+	switch len(name) {
+	case 5:
+		return strings.EqualFold(name, "XLOCK") || strings.EqualFold(name, "INDEX")
+	case 6:
+		return strings.EqualFold(name, "NOLOCK") || strings.EqualFold(name, "NOWAIT")
+	case 7:
+		return strings.EqualFold(name, "ROWLOCK") || strings.EqualFold(name, "UPDLOCK") ||
+			strings.EqualFold(name, "PAGLOCK") || strings.EqualFold(name, "TABLOCK")
+	case 8:
+		return strings.EqualFold(name, "HOLDLOCK") || strings.EqualFold(name, "TABLOCKX") ||
+			strings.EqualFold(name, "READPAST") || strings.EqualFold(name, "NOEXPAND") ||
+			strings.EqualFold(name, "SNAPSHOT")
+	case 9:
+		return strings.EqualFold(name, "FORCESEEK") || strings.EqualFold(name, "FORCESCAN")
+	case 12:
+		return strings.EqualFold(name, "SERIALIZABLE") || strings.EqualFold(name, "FASTFIRSTROW") ||
+			strings.EqualFold(name, "KEEPDEFAULTS") || strings.EqualFold(name, "KEEPIDENTITY")
+	case 13:
+		return strings.EqualFold(name, "READCOMMITTED")
+	case 14:
+		return strings.EqualFold(name, "REPEATABLEREAD")
+	case 15:
+		return strings.EqualFold(name, "READUNCOMMITTED") || strings.EqualFold(name, "IGNORE_TRIGGERS")
+	case 17:
+		return strings.EqualFold(name, "READCOMMITTEDLOCK")
+	}
+	return false
+}
+
+func isRevokePrivilegeCommand(name string) bool {
+	switch len(name) {
+	case 3:
+		return strings.EqualFold(name, "USE")
+	case 4:
+		return strings.EqualFold(name, "DROP") || strings.EqualFold(name, "EXEC")
+	case 5:
+		return strings.EqualFold(name, "ALTER") || strings.EqualFold(name, "GRANT")
+	case 6:
+		return strings.EqualFold(name, "SELECT") || strings.EqualFold(name, "INSERT") ||
+			strings.EqualFold(name, "UPDATE") || strings.EqualFold(name, "DELETE") ||
+			strings.EqualFold(name, "CREATE") || strings.EqualFold(name, "REVOKE")
+	case 7:
+		return strings.EqualFold(name, "EXECUTE")
+	case 8:
+		return strings.EqualFold(name, "TRUNCATE")
+	}
+	return false
+}
+
+type tableListState uint8
+
+const (
+	tableListNone        tableListState = iota
+	tableListAfterTable                 // Collected a table name; may see alias, AS, or ','
+	tableListAfterAs                    // Saw AS after a table name; expecting alias
+	tableListAfterAlias                 // Saw alias after a table name; only ',' continues the list
+	tableListExpectTable                // Saw ',' after a table/alias; next table ident is a table
+)
+
+type cteParseState uint8
+
+const (
+	cteNone       cteParseState = iota
+	cteInBody                   // Inside CTE body '( ... )'; only ')' or nested WITH can act (stays on fast path)
+	cteExpectName               // After WITH, WITH RECURSIVE, or ',' following a CTE body
+	cteAfterName                // Saw candidate CTE name; scanning optional (cols) and AS [NOT] [MATERIALIZED] before '('
+	cteAfterBody                // After closing ')' of a CTE body; ',' starts next CTE
+)
+
+type funcHintState uint8
+
+const (
+	funcHintNone        funcHintState = iota
+	funcHintInParens                  // Confirmed T-SQL table hint; waiting for closing ')' (stays on fast path)
+	funcHintExpectParen               // Saw FUNCTION in table position (MSSQL/default); expecting '('
+	funcHintExpectHint                // Saw '(' after candidate table FUNCTION; checking first token for hint
+)
+
+const (
+	metaPrevTableIndicator uint8 = 1 << iota
+	metaPrevAllowsTableList
+	metaPrevAllowsFuncAsTable
+	metaAfterTableForIfExists
+)
+
+const (
+	stmtInSelect uint8 = 1 << iota
+	stmtInDelete
+	stmtInMerge
+	stmtInRevoke
+	stmtInFetch
+)
+
+type metadataState struct {
+	ctes map[string]struct{} // Lazily initialized only when a query defines more than len(inlineCTEs) CTEs
+
+	// Compact bitmask + enum state (packed together for a single-instruction idle check).
+	flags                   uint8
+	tableList               tableListState
+	cteState                cteParseState
+	funcHint                funcHintState
+	cteSawAs                bool
+	funcHintAllowsTableList bool
+	stmtFlags               uint8
+	cteCount                uint8
+	cteBodyDepthTop         uint8
+
+	// Parenthesis depth and bitmask for EXTRACT/TRIM/SUBSTRING/OVERLAY calls.
+	// Bit n is set when depth n was opened by a non-table FROM function; depths >= 64 are not tracked.
+	parenDepth         int32
+	cteColListDepth    int32
+	funcHintEndDepth   int32
+	nonTableFromParens uint64
+	cteBodyEndDepths   [8]int32
+
+	pendingCTEName   string
+	pendingFuncTable string
+	inlineCTEs       [4]string
+	dbms             DBMSType
+}
+
+func (m *metadataState) isIdle() bool {
+	return (m.flags|uint8(m.tableList)) == 0 && m.cteState <= cteInBody && m.funcHint <= funcHintInParens
+}
+
+func (m *metadataState) resetStatement() {
+	m.flags = 0
+	m.stmtFlags = 0
+	m.tableList = tableListNone
+	m.parenDepth = 0
+	m.nonTableFromParens = 0
+	m.cteState = cteNone
+	m.pendingCTEName = ""
+	m.cteSawAs = false
+	m.cteColListDepth = 0
+	m.cteBodyDepthTop = 0
+	m.funcHint = funcHintNone
+	m.pendingFuncTable = ""
+	m.funcHintAllowsTableList = false
+	m.funcHintEndDepth = 0
+}
+
+func (m *metadataState) exitCTEParse() {
+	if m.cteBodyDepthTop > 0 {
+		m.cteState = cteInBody
+	} else {
+		m.cteState = cteNone
+	}
+}
+
+func (m *metadataState) updateStmtFlags(token *Token) {
+	if m.stmtFlags&stmtInRevoke != 0 {
+		// Privilege names inside REVOKE (SELECT, INSERT, UPDATE, DELETE, TRUNCATE, etc.)
+		// are COMMAND tokens and must not clear stmtInRevoke before FROM or ';'.
+		if isRevokePrivilegeCommand(token.Value) {
+			return
+		}
+	}
+	switch len(token.Value) {
+	case 4:
+		if strings.EqualFold(token.Value, "JOIN") {
+			return
+		}
+	case 5:
+		if strings.EqualFold(token.Value, "MERGE") {
+			m.stmtFlags = stmtInMerge
+			return
+		}
+		if strings.EqualFold(token.Value, "CLONE") {
+			return
+		}
+	case 6:
+		if strings.EqualFold(token.Value, "SELECT") {
+			m.stmtFlags = stmtInSelect
+			return
+		}
+		if strings.EqualFold(token.Value, "DELETE") {
+			m.stmtFlags = stmtInDelete
+			return
+		}
+		if strings.EqualFold(token.Value, "REVOKE") {
+			m.stmtFlags = stmtInRevoke
+			return
+		}
+	case 13:
+		if strings.EqualFold(token.Value, "STRAIGHT_JOIN") {
+			return
+		}
+	}
+	m.stmtFlags = 0
+}
+
+func isFetchPredecessor(lastValueToken *LastValueToken) bool {
+	if lastValueToken == nil {
+		return true
+	}
+	switch lastValueToken.Type {
+	case PUNCTUATION:
+		return lastValueToken.Value == ";"
+	case COMMAND:
+		return len(lastValueToken.Value) == 5 && strings.EqualFold(lastValueToken.Value, "BEGIN")
+	case KEYWORD:
+		return len(lastValueToken.Value) == 4 && strings.EqualFold(lastValueToken.Value, "ELSE")
+	case IDENT:
+		switch len(lastValueToken.Value) {
+		case 2:
+			return strings.EqualFold(lastValueToken.Value, "DO")
+		case 4:
+			return strings.EqualFold(lastValueToken.Value, "LOOP") || strings.EqualFold(lastValueToken.Value, "THEN")
+		}
+	}
+	return false
+}
+
+func (m *metadataState) isTableIndicatorToken(token *Token) bool {
+	return token.isTableIndicator ||
+		(m.stmtFlags&(stmtInDelete|stmtInMerge) != 0 && token.Type == KEYWORD &&
+			len(token.Value) == 5 && strings.EqualFold(token.Value, "USING"))
+}
+
+func (m *metadataState) openParen(lastValueToken *LastValueToken) {
+	m.parenDepth++
+	if lastValueToken != nil && (lastValueToken.Type == FUNCTION || lastValueToken.Type == IDENT) &&
+		m.parenDepth < 64 && isNonTableFromFunction(lastValueToken.Value) {
+		m.nonTableFromParens |= 1 << uint(m.parenDepth)
+	}
+}
+
+func (m *metadataState) closeParen() {
+	if m.parenDepth < 64 {
+		m.nonTableFromParens &^= 1 << uint(m.parenDepth)
+	}
+	if m.parenDepth > 0 {
+		m.parenDepth--
+	}
+	if m.funcHint == funcHintInParens && m.parenDepth == m.funcHintEndDepth {
+		m.funcHint = funcHintNone
+		if m.funcHintAllowsTableList {
+			m.tableList = tableListAfterTable
+		}
+		m.funcHintAllowsTableList = false
+	}
+	if m.cteState == cteInBody && m.cteBodyDepthTop > 0 && m.parenDepth == m.cteBodyEndDepths[m.cteBodyDepthTop-1] {
+		m.cteBodyDepthTop--
+		m.cteState = cteAfterBody
+	}
+}
+
+func (m *metadataState) inNonTableFromParens() bool {
+	return m.parenDepth > 0 && m.parenDepth < 64 && m.nonTableFromParens&(1<<uint(m.parenDepth)) != 0
+}
+
+func (m *metadataState) isCTE(name string) bool {
+	if m.cteCount == 0 {
+		return false
+	}
+	for i := uint8(0); i < m.cteCount; i++ {
+		if strings.EqualFold(m.inlineCTEs[i], name) {
+			return true
+		}
+	}
+	if len(m.ctes) == 0 {
+		return false
+	}
+	_, ok := m.ctes[strings.ToLower(name)]
+	return ok
+}
+
+func (m *metadataState) addCTE(name string) {
+	for i := uint8(0); i < m.cteCount; i++ {
+		if strings.EqualFold(m.inlineCTEs[i], name) {
+			return
+		}
+	}
+	if int(m.cteCount) < len(m.inlineCTEs) {
+		m.inlineCTEs[m.cteCount] = name
+		m.cteCount++
+		return
+	}
+	if m.ctes == nil {
+		m.ctes = make(map[string]struct{}, 4)
+	}
+	m.ctes[strings.ToLower(name)] = struct{}{}
+}
+
+func (m *metadataState) updateCTE(token *Token, tokenVal string) {
+	switch m.cteState {
+	case cteNone, cteInBody:
+		if token.Type == CTE_INDICATOR {
+			m.cteState = cteExpectName
+			m.pendingCTEName = ""
+			m.cteSawAs = false
+			m.cteColListDepth = 0
+		}
+	case cteExpectName:
+		if token.Type == KEYWORD && strings.EqualFold(token.Value, "RECURSIVE") {
+			return
+		}
+		if token.Type == IDENT || token.Type == QUOTED_IDENT || token.Type == FUNCTION {
+			m.pendingCTEName = tokenVal
+			m.cteState = cteAfterName
+			m.cteSawAs = false
+			m.cteColListDepth = 0
+			return
+		}
+		m.exitCTEParse()
+	case cteAfterName:
+		if m.cteColListDepth > 0 {
+			if token.Type == PUNCTUATION {
+				if token.Value == "(" {
+					m.cteColListDepth++
+				} else if token.Value == ")" {
+					m.cteColListDepth--
+				}
+			}
+			return
+		}
+		if !m.cteSawAs {
+			if token.Type == PUNCTUATION && token.Value == "(" {
+				m.cteColListDepth = 1
+			} else if token.Type == ALIAS_INDICATOR {
+				m.cteSawAs = true
+			} else {
+				m.exitCTEParse()
+			}
+			return
+		}
+		if token.Type == PUNCTUATION && token.Value == "(" {
+			m.addCTE(m.pendingCTEName)
+			m.pendingCTEName = ""
+			m.cteState = cteInBody
+			// parenDepth will be incremented by the PUNCTUATION '(' handler right after updateCTE.
+			if int(m.cteBodyDepthTop) < len(m.cteBodyEndDepths) {
+				m.cteBodyEndDepths[m.cteBodyDepthTop] = m.parenDepth
+				m.cteBodyDepthTop++
+			}
+			return
+		}
+		if (token.Type == KEYWORD && strings.EqualFold(token.Value, "NOT")) ||
+			(token.Type == IDENT && strings.EqualFold(token.Value, "MATERIALIZED")) {
+			return
+		}
+		m.exitCTEParse()
+	case cteAfterBody:
+		if token.Type == PUNCTUATION && token.Value == "," {
+			m.cteState = cteExpectName
+			m.pendingCTEName = ""
+			m.cteSawAs = false
+			m.cteColListDepth = 0
+			return
+		}
+		if token.Type == CTE_INDICATOR {
+			m.cteState = cteExpectName
+			m.pendingCTEName = ""
+			m.cteSawAs = false
+			m.cteColListDepth = 0
+			return
+		}
+		if token.Type == COMMAND ||
+			(token.Type == KEYWORD && (strings.EqualFold(token.Value, "TABLE") || strings.EqualFold(token.Value, "VALUES"))) ||
+			(token.Type == PUNCTUATION && (token.Value == "(" || token.Value == ")")) {
+			m.exitCTEParse()
+		}
+	}
+}
+
+func (m *metadataState) classifyTableIndicator(token *Token, lastValueToken *LastValueToken, wasExpectTable bool) uint8 {
+	switch token.Type {
+	case COMMAND:
+		if strings.EqualFold(token.Value, "UPDATE") {
+			// Exclude non-table UPDATE clauses:
+			//   - MySQL: INSERT ... ON DUPLICATE KEY UPDATE col = ?
+			//   - Postgres/SQLite: INSERT ... ON CONFLICT DO UPDATE SET ...
+			//   - Row locking: SELECT ... FOR UPDATE [NOWAIT | SKIP LOCKED]
+			//   - Foreign key / trigger clauses: ON UPDATE CASCADE | RESTRICT | NO ACTION
+			if m.stmtFlags&stmtInRevoke != 0 || (lastValueToken != nil &&
+				(strings.EqualFold(lastValueToken.Value, "KEY") ||
+					strings.EqualFold(lastValueToken.Value, "DO") ||
+					strings.EqualFold(lastValueToken.Value, "FOR") ||
+					strings.EqualFold(lastValueToken.Value, "ON"))) {
+				return 0
+			}
+			return metaPrevTableIndicator | metaPrevAllowsTableList
+		}
+		// JOIN, STRAIGHT_JOIN, CLONE
+		return metaPrevTableIndicator
+	case KEYWORD:
+		switch len(token.Value) {
+		case 4:
+			if strings.EqualFold(token.Value, "FROM") {
+				// Exclude EXTRACT/TRIM/SUBSTRING/OVERLAY(... FROM expr),
+				// IS [NOT] DISTINCT FROM expr, REVOKE ... FROM role, and FETCH ... FROM cursor.
+				if m.stmtFlags&stmtInRevoke != 0 {
+					// Clear stmtInRevoke once REVOKE's FROM clause is consumed so subsequent
+					// statements in a semicolon-less batch (e.g. T-SQL) still extract tables.
+					m.stmtFlags &^= stmtInRevoke
+					return 0
+				}
+				if m.inNonTableFromParens() || m.stmtFlags&stmtInFetch != 0 {
+					return 0
+				}
+				if lastValueToken != nil && lastValueToken.Type == KEYWORD && strings.EqualFold(lastValueToken.Value, "DISTINCT") {
+					return 0
+				}
+				return metaPrevTableIndicator | metaPrevAllowsTableList
+			}
+			if strings.EqualFold(token.Value, "INTO") {
+				// Exclude cursor FETCH ... INTO var, Oracle PL/SQL BULK COLLECT INTO v1, v2,
+				// and Oracle/MySQL SELECT ... INTO var (neither dialect supports SELECT INTO table).
+				if m.stmtFlags&stmtInFetch != 0 ||
+					(m.stmtFlags&stmtInSelect != 0 && (m.dbms == DBMSOracle || m.dbms == DBMSMySQL)) {
+					return 0
+				}
+				if lastValueToken != nil && strings.EqualFold(lastValueToken.Value, "COLLECT") {
+					return 0
+				}
+				// INTO targets a single table (INSERT INTO t, MERGE INTO t);
+				// comma-separated lists after INTO are PL/SQL / PL/pgSQL variables.
+				return metaPrevTableIndicator | metaPrevAllowsFuncAsTable
+			}
+			if strings.EqualFold(token.Value, "ONLY") {
+				// ONLY is a table modifier only after a table indicator, comma in a table list,
+				// or TRUNCATE (not FETCH FIRST N ROWS ONLY / FOR READ ONLY).
+				if m.flags&metaPrevTableIndicator != 0 || wasExpectTable ||
+					(lastValueToken != nil && lastValueToken.Type == COMMAND && strings.EqualFold(lastValueToken.Value, "TRUNCATE")) {
+					if m.flags&metaPrevAllowsTableList != 0 || wasExpectTable {
+						return metaPrevTableIndicator | metaPrevAllowsTableList
+					}
+					return metaPrevTableIndicator
+				}
+				return 0
+			}
+		case 5:
+			if strings.EqualFold(token.Value, "TABLE") {
+				return metaPrevTableIndicator | metaPrevAllowsTableList | metaPrevAllowsFuncAsTable | metaAfterTableForIfExists
+			}
+			if strings.EqualFold(token.Value, "USING") {
+				if m.stmtFlags&stmtInDelete != 0 {
+					return metaPrevTableIndicator | metaPrevAllowsTableList
+				}
+				if m.stmtFlags&stmtInMerge != 0 {
+					return metaPrevTableIndicator
+				}
+				return 0
+			}
+		case 6:
+			if strings.EqualFold(token.Value, "EXISTS") {
+				// Only treat EXISTS as a table indicator for TABLE IF [NOT] EXISTS <tbl>,
+				// not ADD COLUMN IF NOT EXISTS, CREATE INDEX IF NOT EXISTS, etc.
+				if m.flags&metaAfterTableForIfExists != 0 {
+					return metaPrevTableIndicator | metaPrevAllowsTableList | metaPrevAllowsFuncAsTable
+				}
+				return 0
+			}
+		}
+	}
+	return metaPrevTableIndicator
+}
+
 func (h *headState) outputBuilder(normalizedSQLBuilder *strings.Builder) *strings.Builder {
 	if h.inLeadingParenthesesExpression {
 		return &h.expressionInParentheses
@@ -232,10 +710,10 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 	var groupablePlaceholder groupablePlaceholder
 	var headState headState
 	var colonCtx colonContext
-	var ctes map[string]bool // Lazily initialized when first CTE is encountered
-	var inTableList bool
+	metaState := metadataState{dbms: lexer.config.DBMS}
 
 	var lastValueToken *LastValueToken
+	collectMeta := n.shouldCollectMetadata()
 
 	for {
 		token := lexer.Scan()
@@ -243,8 +721,8 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 			// pre-process the token, often used for obfuscation
 			preProcessToken(token, lastValueToken)
 		}
-		if n.shouldCollectMetadata() {
-			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &ctes, &inTableList)
+		if collectMeta && token.Type != SPACE && token.Type != EOF {
+			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &metaState)
 		}
 		n.normalizeSQL(token, lastValueToken, normalizedSQLBuilder, &groupablePlaceholder, &headState, &colonCtx, lexerOpts...)
 		if token.Type == EOF {
@@ -296,53 +774,216 @@ func (n *Normalizer) shouldCollectMetadata() bool {
 	return n.config.CollectTables || n.config.CollectCommands || n.config.CollectComments || n.config.CollectProcedure
 }
 
-func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, ctes *map[string]bool, inTableList *bool) {
-	if n.config.CollectComments && (token.Type == COMMENT || token.Type == MULTILINE_COMMENT) {
-		comment := token.Value
-		meta.addMetadata(comment, meta.commentsSet, &statementMetadata.Comments)
-	} else if token.Type == COMMAND || token.Type == KEYWORD {
-		*inTableList = false
-		if n.config.CollectCommands && token.Type == COMMAND {
-			command := strings.ToUpper(token.Value)
-			meta.addMetadata(command, meta.commandsSet, &statementMetadata.Commands)
+func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, state *metadataState) {
+	if token.Type == COMMENT || token.Type == MULTILINE_COMMENT {
+		if n.config.CollectComments {
+			meta.addMetadata(token.Value, meta.commentsSet, &statementMetadata.Comments)
 		}
-	} else if token.Type == PUNCTUATION && (token.Value == "(" || token.Value == ")") {
-		*inTableList = false
-	} else if token.Type == IDENT || token.Type == QUOTED_IDENT || token.Type == FUNCTION {
-		tokenVal := token.Value
-		if token.Type == QUOTED_IDENT {
-			tokenVal = trimQuotes(token)
+		return
+	}
+
+	// Ultra-fast idle path: when not after a table indicator, not inside a comma
+	// table list, not tracking a CTE, and not after TABLE [IF [NOT]], most tokens
+	// (literals, placeholders, operators, commas, non-table keywords, plain idents)
+	// need no state updates at all.
+	if state.isIdle() {
+		switch token.Type {
+		case IDENT:
+			if n.config.CollectTables && len(token.Value) == 5 && (token.Value[0] == 'F' || token.Value[0] == 'f') &&
+				strings.EqualFold(token.Value, "FETCH") && isFetchPredecessor(lastValueToken) {
+				state.stmtFlags = stmtInFetch
+			}
+			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
+				meta.addMetadata(token.Value, meta.proceduresSet, &statementMetadata.Procedures)
+			}
+			return
+		case FUNCTION:
+			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
+				meta.addMetadata(token.Value, meta.proceduresSet, &statementMetadata.Procedures)
+			}
+			return
+		case QUOTED_IDENT:
+			tokenVal := trimQuotes(token)
 			if n.shouldStripIdentifierQuotes(token, lastValueToken) {
-				// trim quotes and set the token type to IDENT
 				token.Value = tokenVal
 				token.Type = IDENT
 			}
-		}
-
-		// Only collect metadata if we have context from the previous token
-		if lastValueToken != nil {
-			// Track CTE names so we can exclude them from the tables list
-			if lastValueToken.Type == CTE_INDICATOR {
-				if *ctes == nil {
-					*ctes = make(map[string]bool, 2)
-				}
-				(*ctes)[tokenVal] = true
-			} else if n.config.CollectTables && lastValueToken.isTableIndicator {
-				*inTableList = true
-				isCTE := *ctes != nil && (*ctes)[tokenVal]
-				if !isCTE {
-					meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
-				}
-			} else if n.config.CollectTables && *inTableList && lastValueToken.Type == PUNCTUATION && lastValueToken.Value == "," {
-				isCTE := *ctes != nil && (*ctes)[tokenVal]
-				if !isCTE {
-					meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
-				}
-			} else if n.config.CollectProcedure && lastValueToken.Type == PROC_INDICATOR {
-				// Collect procedure names
+			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
 				meta.addMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures)
 			}
+			return
+		case COMMAND:
+			if n.config.CollectCommands {
+				meta.addMetadata(strings.ToUpper(token.Value), meta.commandsSet, &statementMetadata.Commands)
+			}
+			if n.config.CollectTables {
+				state.updateStmtFlags(token)
+				if token.isTableIndicator {
+					state.flags = state.classifyTableIndicator(token, lastValueToken, false)
+				}
+			}
+			return
+		case KEYWORD:
+			if n.config.CollectTables && state.isTableIndicatorToken(token) {
+				state.flags = state.classifyTableIndicator(token, lastValueToken, false)
+			}
+			return
+		case PUNCTUATION:
+			if !n.config.CollectTables {
+				return
+			}
+			switch token.Value {
+			case "(":
+				state.openParen(lastValueToken)
+			case ")":
+				state.closeParen()
+			case ";":
+				state.resetStatement()
+			}
+			return
+		case CTE_INDICATOR:
+			if n.config.CollectTables && (state.cteState == cteNone || state.cteState == cteInBody) {
+				state.cteState = cteExpectName
+				state.pendingCTEName = ""
+				state.cteSawAs = false
+				state.cteColListDepth = 0
+			}
+			return
+		default:
+			return
 		}
+	}
+
+	tokenVal := token.Value
+	if token.Type == QUOTED_IDENT {
+		tokenVal = trimQuotes(token)
+		if n.shouldStripIdentifierQuotes(token, lastValueToken) {
+			// trim quotes and set the token type to IDENT
+			token.Value = tokenVal
+			token.Type = IDENT
+		}
+	}
+
+	if token.Type == PUNCTUATION && token.Value == ";" {
+		state.resetStatement()
+		return
+	}
+
+	if state.cteState > cteInBody || ((state.cteState == cteNone || state.cteState == cteInBody) && token.Type == CTE_INDICATOR) {
+		state.updateCTE(token, tokenVal)
+	}
+
+	switch state.funcHint {
+	case funcHintExpectParen:
+		if token.Type == PUNCTUATION && token.Value == "(" {
+			// parenDepth will be incremented by the PUNCTUATION '(' handler below.
+			state.funcHintEndDepth = state.parenDepth
+			state.funcHint = funcHintExpectHint
+		} else {
+			state.funcHint = funcHintNone
+			state.pendingFuncTable = ""
+			state.funcHintAllowsTableList = false
+		}
+	case funcHintExpectHint:
+		if (token.Type == IDENT || token.Type == KEYWORD || token.Type == FUNCTION) && isMSSQLTableHint(token.Value) {
+			if !state.isCTE(state.pendingFuncTable) {
+				meta.addMetadata(state.pendingFuncTable, meta.tablesSet, &statementMetadata.Tables)
+			}
+			state.pendingFuncTable = ""
+			state.funcHint = funcHintInParens
+		} else {
+			state.funcHint = funcHintNone
+			state.pendingFuncTable = ""
+			state.funcHintAllowsTableList = false
+		}
+	}
+
+	wasExpectTable := state.tableList == tableListExpectTable
+
+	switch token.Type {
+	case IDENT, QUOTED_IDENT, FUNCTION:
+		if state.flags&metaPrevTableIndicator != 0 {
+			if token.Type != FUNCTION || state.flags&metaPrevAllowsFuncAsTable != 0 {
+				if !state.isCTE(tokenVal) {
+					meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
+				}
+				if state.flags&metaPrevAllowsTableList != 0 {
+					state.tableList = tableListAfterTable
+				} else {
+					state.tableList = tableListNone
+				}
+			} else if state.dbms == "" || state.dbms == DBMSSQLServer {
+				// SQL Server legacy space-less table hints (e.g. dbo.Orders(NOLOCK))
+				// are lexed as FUNCTION; defer collection until we inspect the token after '('.
+				state.pendingFuncTable = tokenVal
+				state.funcHint = funcHintExpectParen
+				state.funcHintAllowsTableList = state.flags&metaPrevAllowsTableList != 0
+				state.tableList = tableListNone
+			}
+		} else if state.tableList != tableListNone {
+			if state.tableList == tableListExpectTable {
+				if token.Type != FUNCTION {
+					if !state.isCTE(tokenVal) {
+						meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
+					}
+					state.tableList = tableListAfterTable
+				} else if state.dbms == "" || state.dbms == DBMSSQLServer {
+					state.pendingFuncTable = tokenVal
+					state.funcHint = funcHintExpectParen
+					state.funcHintAllowsTableList = true
+					state.tableList = tableListNone
+				} else {
+					state.tableList = tableListNone
+				}
+			} else if token.Type != FUNCTION && (state.tableList == tableListAfterTable || state.tableList == tableListAfterAs) {
+				state.tableList = tableListAfterAlias
+			} else {
+				state.tableList = tableListNone
+			}
+		} else if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
+			meta.addMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures)
+		}
+	case PUNCTUATION:
+		switch token.Value {
+		case ",":
+			if state.tableList == tableListAfterTable || state.tableList == tableListAfterAlias {
+				state.tableList = tableListExpectTable
+			} else {
+				state.tableList = tableListNone
+			}
+		case "(":
+			state.tableList = tableListNone
+			state.openParen(lastValueToken)
+		case ")":
+			state.tableList = tableListNone
+			state.closeParen()
+		default:
+			state.tableList = tableListNone
+		}
+	case COMMAND:
+		state.tableList = tableListNone
+		state.updateStmtFlags(token)
+		if n.config.CollectCommands {
+			meta.addMetadata(strings.ToUpper(token.Value), meta.commandsSet, &statementMetadata.Commands)
+		}
+	case ALIAS_INDICATOR:
+		if state.tableList == tableListAfterTable {
+			state.tableList = tableListAfterAs
+		} else {
+			state.tableList = tableListNone
+		}
+	default:
+		state.tableList = tableListNone
+	}
+
+	if state.isTableIndicatorToken(token) {
+		state.flags = state.classifyTableIndicator(token, lastValueToken, wasExpectTable)
+	} else if state.flags&metaAfterTableForIfExists != 0 && token.Type == KEYWORD &&
+		((len(token.Value) == 2 && strings.EqualFold(token.Value, "IF")) ||
+			(len(token.Value) == 3 && strings.EqualFold(token.Value, "NOT"))) {
+		state.flags = metaAfterTableForIfExists
+	} else {
+		state.flags = 0
 	}
 }
 

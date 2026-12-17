@@ -4,8 +4,8 @@
       {
         "expected": "CREATE OR REPLACE PROCEDURE CalculateDiscount(p_order_id IN NUMBER, p_discount OUT NUMBER) NUMBER; BEGIN SELECT SUM(price * quantity) INTO total_amount FROM order_items WHERE order_id = p_order_id; p_discount := total_amount * ?; END CalculateDiscount;",
         "statement_metadata": {
-          "size": 57,
-          "tables": ["total_amount", "order_items"],
+          "size": 45,
+          "tables": ["order_items"],
           "commands": ["CREATE", "BEGIN", "SELECT"],
           "comments": [],
           "procedures": ["CalculateDiscount"]

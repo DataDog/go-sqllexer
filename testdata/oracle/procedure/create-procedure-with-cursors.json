@@ -4,8 +4,8 @@
       {
         "expected": "CREATE OR REPLACE PROCEDURE FetchCustomerOrders(p_customer_id IN NUMBER) IS CURSOR order_cursor IS SELECT * FROM orders WHERE customer_id = p_customer_id; order_rec order_cursor % ROWTYPE; BEGIN OPEN order_cursor; LOOP FETCH order_cursor INTO order_rec; EXIT WHEN order_cursor % NOTFOUND; END LOOP; CLOSE order_cursor; END FetchCustomerOrders;",
         "statement_metadata": {
-          "size": 51,
-          "tables": ["orders", "order_rec"],
+          "size": 42,
+          "tables": ["orders"],
           "commands": ["CREATE", "SELECT", "BEGIN"],
           "comments": [],
           "procedures": ["FetchCustomerOrders"]
