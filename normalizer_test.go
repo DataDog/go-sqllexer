@@ -287,11 +287,11 @@ multiline comment */
 			input:    "/* Testing explicit table SQL expression */ WITH T1 AS (SELECT PNO , PNAME , COLOR , WEIGHT , CITY FROM P WHERE CITY = ?), T2 AS (SELECT PNO, PNAME, COLOR, WEIGHT, CITY, ? * WEIGHT AS NEW_WEIGHT, ? AS NEW_CITY FROM T1), T3 AS ( SELECT PNO , PNAME, COLOR, NEW_WEIGHT AS WEIGHT, NEW_CITY AS CITY FROM T2), T4 AS ( TABLE P EXCEPT CORRESPONDING TABLE T1) TABLE T4 UNION CORRESPONDING TABLE T3",
 			expected: "WITH T1 AS ( SELECT PNO, PNAME, COLOR, WEIGHT, CITY FROM P WHERE CITY = ? ), T2 AS ( SELECT PNO, PNAME, COLOR, WEIGHT, CITY, ? * WEIGHT, ? FROM T1 ), T3 AS ( SELECT PNO, PNAME, COLOR, NEW_WEIGHT, NEW_CITY FROM T2 ), T4 AS ( TABLE P EXCEPT CORRESPONDING TABLE T1 ) TABLE T4 UNION CORRESPONDING TABLE T3",
 			statementMetadata: StatementMetadata{
-				Tables:     []string{"P", "T2", "T4", "T3"},
+				Tables:     []string{"P"},
 				Comments:   []string{"/* Testing explicit table SQL expression */"},
 				Commands:   []string{"SELECT"},
 				Procedures: []string{},
-				Size:       56,
+				Size:       50,
 			},
 		},
 		{
@@ -1959,4 +1959,155 @@ func TestNormalizeMixedQuoteQualifiedIdentifier(t *testing.T) {
 		assertEqual(t, `SELECT * FROM a."b".c."d-e"`, got)
 		assertEqual(t, []string{`a."b".c."d-e"`}, metadata.Tables)
 	})
+}
+
+func TestNormalizerTableMetadataExtraction(t *testing.T) {
+	tests := []struct {
+		name           string
+		input          string
+		lexerOpts      []lexerOption
+		expectedTables []string
+	}{
+		{
+			name:           "MySQL INSERT ON DUPLICATE KEY UPDATE does not collect columns",
+			input:          "INSERT INTO orders (id, col1, col2, col3) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE col1 = ?, col2 = ?, col3 = ?",
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "MySQL multi-table UPDATE collects comma-separated tables",
+			input:          "UPDATE orders o, customers c SET o.status = ?, c.updated_at = ? WHERE o.customer_id = c.id",
+			expectedTables: []string{"orders", "customers"},
+		},
+		{
+			name:           "Oracle SELECT INTO bind variables does not collect variables",
+			input:          "SELECT a, b, c INTO :v1, :v2, :v3 FROM employees WHERE id = :id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSOracle)},
+			expectedTables: []string{"employees"},
+		},
+		{
+			name:           "Oracle SELECT INTO unprefixed variables does not collect comma list",
+			input:          "SELECT a, b, c INTO v1, v2, v3, v4 FROM employees WHERE id = ?",
+			expectedTables: []string{"v1", "employees"},
+		},
+		{
+			name:           "Oracle BULK COLLECT INTO does not collect collection variables",
+			input:          "SELECT a, b BULK COLLECT INTO v_a, v_b, v_c FROM employees",
+			expectedTables: []string{"employees"},
+		},
+		{
+			name:           "SQL Server DELETE FROM OUTPUT does not collect output columns",
+			input:          "DELETE FROM dbo.orders OUTPUT deleted.id, deleted.org_id, deleted.status WHERE id = ?",
+			expectedTables: []string{"dbo.orders"},
+		},
+		{
+			name:           "SQL Server DELETE FROM with alias and OUTPUT does not collect output columns",
+			input:          "DELETE FROM dbo.orders o OUTPUT deleted.id, deleted.org_id WHERE o.id = ?",
+			expectedTables: []string{"dbo.orders"},
+		},
+		{
+			name:           "PostgreSQL IS DISTINCT FROM and IS NOT DISTINCT FROM",
+			input:          "INSERT INTO metrics (id, val, status) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET val = excluded.val, status = excluded.status WHERE metrics.val IS DISTINCT FROM excluded.val OR metrics.status IS NOT DISTINCT FROM excluded.status",
+			expectedTables: []string{"metrics"},
+		},
+		{
+			name:           "PostgreSQL EXTRACT FROM column and function",
+			input:          "SELECT EXTRACT(EPOCH FROM age(now(), xact_start)), EXTRACT(EPOCH FROM updated_at) FROM pg_stat_activity",
+			expectedTables: []string{"pg_stat_activity"},
+		},
+		{
+			name:           "PostgreSQL EXTRACT FROM subquery still collects inner table",
+			input:          "SELECT EXTRACT(EPOCH FROM (SELECT MAX(ts) FROM events)) FROM users",
+			expectedTables: []string{"events", "users"},
+		},
+		{
+			name:           "TRIM, SUBSTRING, and OVERLAY FROM do not collect expressions",
+			input:          "SELECT TRIM(BOTH ? FROM col_a), SUBSTRING(col_b FROM ? FOR ?), OVERLAY(col_c PLACING ? FROM ? FOR ?) FROM users",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "ALTER TABLE ADD/DROP COLUMN IF NOT EXISTS does not collect columns",
+			input:          "ALTER TABLE se_tooling.tse_ticket ADD COLUMN IF NOT EXISTS priority_level TEXT, ADD COLUMN IF NOT EXISTS impact TEXT, DROP COLUMN IF EXISTS legacy_col",
+			expectedTables: []string{"se_tooling.tse_ticket"},
+		},
+		{
+			name:           "ALTER TABLE IF EXISTS collects table but not subsequent ADD COLUMN IF NOT EXISTS",
+			input:          "ALTER TABLE IF EXISTS se_tooling.tse_ticket ADD COLUMN IF NOT EXISTS priority_level TEXT",
+			expectedTables: []string{"se_tooling.tse_ticket"},
+		},
+		{
+			name:           "CREATE and DROP TABLE IF NOT EXISTS collect tables including no-space parens",
+			input:          "CREATE TABLE IF NOT EXISTS users(id INT); DROP TABLE IF EXISTS old_users, archived_users",
+			expectedTables: []string{"users", "old_users", "archived_users"},
+		},
+		{
+			name:           "CREATE INDEX IF NOT EXISTS does not collect index as table",
+			input:          "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)",
+			expectedTables: []string{},
+		},
+		{
+			name:           "INSERT INTO with no space before column list still collects table",
+			input:          "INSERT INTO users(id, name) VALUES (?, ?)",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Table-valued functions after FROM and JOIN are not collected",
+			input:          "SELECT * FROM unnest(?) WITH ORDINALITY AS t (id, ord) LEFT JOIN jsonb_to_recordset(?) AS r (name TEXT) ON r.name = t.id JOIN real_table rt ON rt.id = t.id",
+			expectedTables: []string{"real_table"},
+		},
+		{
+			name:           "FOR UPDATE NOWAIT does not collect NOWAIT as table",
+			input:          "SELECT * FROM users WHERE id = ? FOR UPDATE NOWAIT",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Multi-CTE and WITH RECURSIVE exclude all CTE names",
+			input:          "CREATE TEMP TABLE tmp_result AS (WITH RECURSIVE child_orgs AS (SELECT id FROM orgs UNION ALL SELECT o.id FROM orgs o JOIN child_orgs c ON o.parent_id = c.id), children_of_base AS (SELECT * FROM child_orgs), partner_children(id) AS MATERIALIZED (SELECT id FROM children_of_base) SELECT * FROM partner_children)",
+			expectedTables: []string{"tmp_result", "orgs"},
+		},
+		{
+			name:           "Multi-CTE with PostgreSQL SEARCH clause excludes subsequent CTEs",
+			input:          "WITH RECURSIVE t(n) AS (SELECT id FROM nodes) SEARCH DEPTH FIRST BY n SET ord, u AS NOT MATERIALIZED (SELECT * FROM t) SELECT * FROM u",
+			expectedTables: []string{"nodes"},
+		},
+		{
+			name:           "Comma-separated FROM tables with aliases, AS, and ONLY",
+			input:          "SELECT * FROM ONLY events e, tickets AS t, ONLY users u WHERE e.id = t.event_id AND u.id = t.user_id",
+			expectedTables: []string{"events", "tickets", "users"},
+		},
+		{
+			name:           "ClickHouse SETTINGS after FROM does not collect setting names",
+			input:          "SELECT * FROM events SETTINGS max_threads = ?, max_memory_usage = ?",
+			expectedTables: []string{"events"},
+		},
+		{
+			name:           "FETCH FIRST ROWS ONLY does not treat ONLY as table indicator",
+			input:          "SELECT * FROM users FETCH FIRST ? ROWS ONLY",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Truncated queries with partial clauses do not panic",
+			input:          "WITH RECURSIVE c AS (SELECT EXTRACT(EPOCH FROM ",
+			expectedTables: []string{},
+		},
+		{
+			name:           "Deeply nested parentheses beyond 64 levels do not panic",
+			input:          strings.Repeat("(", 70) + "SELECT * FROM users" + strings.Repeat(")", 70),
+			expectedTables: []string{"users"},
+		},
+	}
+
+	normalizer := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithCollectProcedures(true),
+	)
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, metadata, err := normalizer.Normalize(test.input, test.lexerOpts...)
+			assertNoError(t, err)
+			assertEqual(t, test.expectedTables, metadata.Tables)
+		})
+	}
 }
