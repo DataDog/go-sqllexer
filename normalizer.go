@@ -44,58 +44,88 @@ type normalizerConfig struct {
 
 type normalizerOption func(*normalizerConfig)
 
+var (
+	optCollectTablesTrue                  = func(c *normalizerConfig) { c.CollectTables = true }
+	optCollectTablesFalse                 = func(c *normalizerConfig) { c.CollectTables = false }
+	optCollectCommandsTrue                = func(c *normalizerConfig) { c.CollectCommands = true }
+	optCollectCommandsFalse               = func(c *normalizerConfig) { c.CollectCommands = false }
+	optCollectCommentsTrue                = func(c *normalizerConfig) { c.CollectComments = true }
+	optCollectCommentsFalse               = func(c *normalizerConfig) { c.CollectComments = false }
+	optKeepSQLAliasTrue                   = func(c *normalizerConfig) { c.KeepSQLAlias = true }
+	optKeepSQLAliasFalse                  = func(c *normalizerConfig) { c.KeepSQLAlias = false }
+	optUppercaseKeywordsTrue              = func(c *normalizerConfig) { c.UppercaseKeywords = true }
+	optUppercaseKeywordsFalse             = func(c *normalizerConfig) { c.UppercaseKeywords = false }
+	optCollectProceduresTrue              = func(c *normalizerConfig) { c.CollectProcedure = true }
+	optCollectProceduresFalse             = func(c *normalizerConfig) { c.CollectProcedure = false }
+	optRemoveSpaceBetweenParenthesesTrue  = func(c *normalizerConfig) { c.RemoveSpaceBetweenParentheses = true }
+	optRemoveSpaceBetweenParenthesesFalse = func(c *normalizerConfig) { c.RemoveSpaceBetweenParentheses = false }
+	optKeepTrailingSemicolonTrue          = func(c *normalizerConfig) { c.KeepTrailingSemicolon = true }
+	optKeepTrailingSemicolonFalse         = func(c *normalizerConfig) { c.KeepTrailingSemicolon = false }
+	optKeepIdentifierQuotationTrue        = func(c *normalizerConfig) { c.KeepIdentifierQuotation = true }
+	optKeepIdentifierQuotationFalse       = func(c *normalizerConfig) { c.KeepIdentifierQuotation = false }
+)
+
 func WithCollectTables(collectTables bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.CollectTables = collectTables
+	if collectTables {
+		return optCollectTablesTrue
 	}
+	return optCollectTablesFalse
 }
 
 func WithCollectCommands(collectCommands bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.CollectCommands = collectCommands
+	if collectCommands {
+		return optCollectCommandsTrue
 	}
+	return optCollectCommandsFalse
 }
 
 func WithCollectComments(collectComments bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.CollectComments = collectComments
+	if collectComments {
+		return optCollectCommentsTrue
 	}
+	return optCollectCommentsFalse
 }
 
 func WithKeepSQLAlias(keepSQLAlias bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.KeepSQLAlias = keepSQLAlias
+	if keepSQLAlias {
+		return optKeepSQLAliasTrue
 	}
+	return optKeepSQLAliasFalse
 }
 
 func WithUppercaseKeywords(uppercaseKeywords bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.UppercaseKeywords = uppercaseKeywords
+	if uppercaseKeywords {
+		return optUppercaseKeywordsTrue
 	}
+	return optUppercaseKeywordsFalse
 }
 
 func WithCollectProcedures(collectProcedure bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.CollectProcedure = collectProcedure
+	if collectProcedure {
+		return optCollectProceduresTrue
 	}
+	return optCollectProceduresFalse
 }
 
 func WithRemoveSpaceBetweenParentheses(removeSpaceBetweenParentheses bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.RemoveSpaceBetweenParentheses = removeSpaceBetweenParentheses
+	if removeSpaceBetweenParentheses {
+		return optRemoveSpaceBetweenParenthesesTrue
 	}
+	return optRemoveSpaceBetweenParenthesesFalse
 }
 
 func WithKeepTrailingSemicolon(keepTrailingSemicolon bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.KeepTrailingSemicolon = keepTrailingSemicolon
+	if keepTrailingSemicolon {
+		return optKeepTrailingSemicolonTrue
 	}
+	return optKeepTrailingSemicolonFalse
 }
 
 func WithKeepIdentifierQuotation(keepIdentifierQuotation bool) normalizerOption {
-	return func(c *normalizerConfig) {
-		c.KeepIdentifierQuotation = keepIdentifierQuotation
+	if keepIdentifierQuotation {
+		return optKeepIdentifierQuotationTrue
 	}
+	return optKeepIdentifierQuotationFalse
 }
 
 type StatementMetadata struct {
@@ -106,8 +136,11 @@ type StatementMetadata struct {
 	Procedures []string `json:"procedures"`
 }
 
+const metadataMapThreshold = 8
+
 type metadataSet struct {
 	size          int
+	commandsMask  uint64
 	tablesSet     map[string]struct{}
 	commentsSet   map[string]struct{}
 	commandsSet   map[string]struct{}
@@ -115,15 +148,49 @@ type metadataSet struct {
 }
 
 // addMetadata adds a value to a metadata slice if it doesn't exist in the set.
+// Small metadata lists (<= metadataMapThreshold) are deduplicated via linear scan
+// to avoid heap-allocating maps on typical queries; larger lists spill into a map.
 // The value is cloned to prevent retaining references to the original input string's
 // backing array, which could cause memory retention issues if the caller holds on to the result.
-func (m *metadataSet) addMetadata(value string, set map[string]struct{}, slice *[]string) {
-	if _, exists := set[value]; !exists {
+func (m *metadataSet) addMetadata(value string, set *map[string]struct{}, slice *[]string) {
+	if *set == nil {
+		for _, existing := range *slice {
+			if existing == value {
+				return
+			}
+		}
 		cloned := strings.Clone(value)
-		set[cloned] = struct{}{}
+		*slice = append(*slice, cloned)
+		m.size += len(value)
+		if len(*slice) >= metadataMapThreshold {
+			s := make(map[string]struct{}, metadataMapThreshold*2)
+			for _, item := range *slice {
+				s[item] = struct{}{}
+			}
+			*set = s
+		}
+		return
+	}
+	if _, exists := (*set)[value]; !exists {
+		cloned := strings.Clone(value)
+		(*set)[cloned] = struct{}{}
 		*slice = append(*slice, cloned)
 		m.size += len(value)
 	}
+}
+
+func (m *metadataSet) addCommand(token *Token, slice *[]string) {
+	if idx := token.commandIdx; idx > 0 && int(idx) <= len(commands) && idx <= 64 {
+		bit := uint64(1) << (idx - 1)
+		if m.commandsMask&bit == 0 {
+			m.commandsMask |= bit
+			cmd := commands[idx-1]
+			*slice = append(*slice, cmd)
+			m.size += len(cmd)
+		}
+		return
+	}
+	m.addMetadata(strings.ToUpper(token.Value), &m.commandsSet, slice)
 }
 
 type colonContext struct {
@@ -684,23 +751,21 @@ func (h *headState) outputBuilder(normalizedSQLBuilder *strings.Builder) *string
 }
 
 type Normalizer struct {
-	config *normalizerConfig
+	config normalizerConfig
 }
 
 func NewNormalizer(opts ...normalizerOption) *Normalizer {
-	normalizer := Normalizer{
-		config: &normalizerConfig{},
-	}
+	normalizer := &Normalizer{}
 
 	for _, opt := range opts {
-		opt(normalizer.config)
+		opt(&normalizer.config)
 	}
 
-	return &normalizer
+	return normalizer
 }
 
 // normalizeToken is a helper function that handles the common normalization logic
-func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.Builder, meta *metadataSet, statementMetadata *StatementMetadata, preProcessToken func(*Token, *LastValueToken), lexerOpts ...lexerOption) (err error) {
+func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.Builder, meta *metadataSet, statementMetadata *StatementMetadata, obfuscator *Obfuscator, lexerOpts ...lexerOption) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("error normalizing SQL token: %v", r)
@@ -712,14 +777,21 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 	var colonCtx colonContext
 	metaState := metadataState{dbms: lexer.config.DBMS}
 
+	var ec extractContext
+	var predicate isPredicateContext
+	keepISPredicate := obfuscator != nil && obfuscator.config.KeepISPredicate && lexer.config.DBMS == DBMSPostgres
+
 	var lastValueToken *LastValueToken
 	collectMeta := n.shouldCollectMetadata()
 
 	for {
 		token := lexer.Scan()
-		if preProcessToken != nil {
-			// pre-process the token, often used for obfuscation
-			preProcessToken(token, lastValueToken)
+		if obfuscator != nil {
+			if !keepISPredicate || !predicate.keep(token) {
+				obfuscator.ObfuscateTokenValue(token, lastValueToken, lexerOpts...)
+			}
+			ec.maybeReplaceExtractField(token)
+			ec.update(token)
 		}
 		if collectMeta && token.Type != SPACE && token.Type != EOF {
 			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &metaState)
@@ -737,22 +809,19 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 }
 
 func (n *Normalizer) Normalize(input string, lexerOpts ...lexerOption) (normalizedSQL string, statementMetadata *StatementMetadata, err error) {
-	return n.normalize(New(input, lexerOpts...), nil, lexerOpts...)
+	var lexer Lexer
+	initLexer(&lexer, input, lexerOpts)
+	return n.normalize(&lexer, nil, lexerOpts...)
 }
 
 // normalize processes a prepared lexer so the combined path can use its DBMS configuration.
-// preProcessToken optionally handles tokens before normalization (e.g., obfuscation).
-func (n *Normalizer) normalize(lexer *Lexer, preProcessToken func(*Token, *LastValueToken), lexerOpts ...lexerOption) (normalizedSQL string, statementMetadata *StatementMetadata, err error) {
+// obfuscator, when non-nil, obfuscates each token before normalization.
+func (n *Normalizer) normalize(lexer *Lexer, obfuscator *Obfuscator, lexerOpts ...lexerOption) (normalizedSQL string, statementMetadata *StatementMetadata, err error) {
 	input := lexer.src
 	var normalizedSQLBuilder strings.Builder
 	normalizedSQLBuilder.Grow(len(input))
 
-	meta := &metadataSet{
-		tablesSet:     map[string]struct{}{},
-		commentsSet:   map[string]struct{}{},
-		commandsSet:   map[string]struct{}{},
-		proceduresSet: map[string]struct{}{},
-	}
+	var meta metadataSet
 
 	statementMetadata = &StatementMetadata{
 		Tables:     []string{},
@@ -761,13 +830,13 @@ func (n *Normalizer) normalize(lexer *Lexer, preProcessToken func(*Token, *LastV
 		Procedures: []string{},
 	}
 
-	if err = n.normalizeToken(lexer, &normalizedSQLBuilder, meta, statementMetadata, preProcessToken, lexerOpts...); err != nil {
+	if err = n.normalizeToken(lexer, &normalizedSQLBuilder, &meta, statementMetadata, obfuscator, lexerOpts...); err != nil {
 		return "", nil, err
 	}
 
-	normalizedSQL = strings.Clone(normalizedSQLBuilder.String())
+	normalizedSQL = shrinkBuilderString(&normalizedSQLBuilder, n.trimNormalizedSQL(normalizedSQLBuilder.String()))
 	statementMetadata.Size = meta.size
-	return n.trimNormalizedSQL(normalizedSQL), statementMetadata, nil
+	return normalizedSQL, statementMetadata, nil
 }
 
 func (n *Normalizer) shouldCollectMetadata() bool {
@@ -777,7 +846,7 @@ func (n *Normalizer) shouldCollectMetadata() bool {
 func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToken, meta *metadataSet, statementMetadata *StatementMetadata, state *metadataState) {
 	if token.Type == COMMENT || token.Type == MULTILINE_COMMENT {
 		if n.config.CollectComments {
-			meta.addMetadata(token.Value, meta.commentsSet, &statementMetadata.Comments)
+			meta.addMetadata(token.Value, &meta.commentsSet, &statementMetadata.Comments)
 		}
 		return
 	}
@@ -794,12 +863,12 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 				state.stmtFlags = stmtInFetch
 			}
 			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
-				meta.addMetadata(token.Value, meta.proceduresSet, &statementMetadata.Procedures)
+				meta.addMetadata(token.Value, &meta.proceduresSet, &statementMetadata.Procedures)
 			}
 			return
 		case FUNCTION:
 			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
-				meta.addMetadata(token.Value, meta.proceduresSet, &statementMetadata.Procedures)
+				meta.addMetadata(token.Value, &meta.proceduresSet, &statementMetadata.Procedures)
 			}
 			return
 		case QUOTED_IDENT:
@@ -809,12 +878,12 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 				token.Type = IDENT
 			}
 			if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
-				meta.addMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures)
+				meta.addMetadata(tokenVal, &meta.proceduresSet, &statementMetadata.Procedures)
 			}
 			return
 		case COMMAND:
 			if n.config.CollectCommands {
-				meta.addMetadata(strings.ToUpper(token.Value), meta.commandsSet, &statementMetadata.Commands)
+				meta.addCommand(token, &statementMetadata.Commands)
 			}
 			if n.config.CollectTables {
 				state.updateStmtFlags(token)
@@ -887,7 +956,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 	case funcHintExpectHint:
 		if (token.Type == IDENT || token.Type == KEYWORD || token.Type == FUNCTION) && isMSSQLTableHint(token.Value) {
 			if !state.isCTE(state.pendingFuncTable) {
-				meta.addMetadata(state.pendingFuncTable, meta.tablesSet, &statementMetadata.Tables)
+				meta.addMetadata(state.pendingFuncTable, &meta.tablesSet, &statementMetadata.Tables)
 			}
 			state.pendingFuncTable = ""
 			state.funcHint = funcHintInParens
@@ -905,7 +974,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		if state.flags&metaPrevTableIndicator != 0 {
 			if token.Type != FUNCTION || state.flags&metaPrevAllowsFuncAsTable != 0 {
 				if !state.isCTE(tokenVal) {
-					meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
+					meta.addMetadata(tokenVal, &meta.tablesSet, &statementMetadata.Tables)
 				}
 				if state.flags&metaPrevAllowsTableList != 0 {
 					state.tableList = tableListAfterTable
@@ -924,7 +993,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 			if state.tableList == tableListExpectTable {
 				if token.Type != FUNCTION {
 					if !state.isCTE(tokenVal) {
-						meta.addMetadata(tokenVal, meta.tablesSet, &statementMetadata.Tables)
+						meta.addMetadata(tokenVal, &meta.tablesSet, &statementMetadata.Tables)
 					}
 					state.tableList = tableListAfterTable
 				} else if state.dbms == "" || state.dbms == DBMSSQLServer {
@@ -941,7 +1010,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 				state.tableList = tableListNone
 			}
 		} else if n.config.CollectProcedure && lastValueToken != nil && lastValueToken.Type == PROC_INDICATOR {
-			meta.addMetadata(tokenVal, meta.proceduresSet, &statementMetadata.Procedures)
+			meta.addMetadata(tokenVal, &meta.proceduresSet, &statementMetadata.Procedures)
 		}
 	case PUNCTUATION:
 		switch token.Value {
@@ -964,7 +1033,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		state.tableList = tableListNone
 		state.updateStmtFlags(token)
 		if n.config.CollectCommands {
-			meta.addMetadata(strings.ToUpper(token.Value), meta.commandsSet, &statementMetadata.Commands)
+			meta.addCommand(token, &statementMetadata.Commands)
 		}
 	case ALIAS_INDICATOR:
 		if state.tableList == tableListAfterTable {
@@ -1147,7 +1216,7 @@ func isAliasContext(lastValueToken *LastValueToken) bool {
 
 func (n *Normalizer) writeToken(tokenType TokenType, tokenValue string, normalizedSQLBuilder *strings.Builder) {
 	if n.config.UppercaseKeywords && (tokenType == COMMAND || tokenType == KEYWORD) {
-		normalizedSQLBuilder.WriteString(strings.ToUpper(tokenValue))
+		writeASCIIUpper(normalizedSQLBuilder, tokenValue)
 	} else {
 		normalizedSQLBuilder.WriteString(tokenValue)
 	}

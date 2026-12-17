@@ -30,17 +30,15 @@ const (
 	DBMSSnowflake DBMSType = "snowflake"
 )
 
-var dbmsAliases = map[DBMSType]DBMSType{
-	DBMSSQLServerAlias1: DBMSSQLServer,
-	DBMSSQLServerAlias2: DBMSSQLServer,
-	DBMSPostgresAlias1:  DBMSPostgres,
-}
-
 func getDBMSFromAlias(alias DBMSType) DBMSType {
-	if canonical, exists := dbmsAliases[alias]; exists {
-		return canonical
+	switch alias {
+	case DBMSSQLServerAlias1, DBMSSQLServerAlias2:
+		return DBMSSQLServer
+	case DBMSPostgresAlias1:
+		return DBMSPostgres
+	default:
+		return alias
 	}
-	return alias
 }
 
 var commands = []string{
@@ -277,6 +275,7 @@ type trieNode struct {
 	isEnd            bool
 	tokenType        TokenType
 	isTableIndicator bool
+	commandIdx       uint8 // 1-based index into commands slice when tokenType == COMMAND
 }
 
 // trieIndex returns the array index for a character (0-25 for A-Z, 26 for underscore).
@@ -297,21 +296,21 @@ func buildCombinedTrie() *trieNode {
 	root := &trieNode{}
 
 	// Add all types of keywords
-	addToTrie(root, commands, COMMAND, false)
-	addToTrie(root, keywords, KEYWORD, false)
-	addToTrie(root, tableIndicatorCommands, COMMAND, true)
-	addToTrie(root, tableIndicatorKeywords, KEYWORD, true)
-	addToTrie(root, booleanValues, BOOLEAN, false)
-	addToTrie(root, nullValues, NULL, false)
-	addToTrie(root, procedureNames, PROC_INDICATOR, false)
-	addToTrie(root, ctes, CTE_INDICATOR, false)
-	addToTrie(root, alias, ALIAS_INDICATOR, false)
+	addToTrie(root, commands, COMMAND, false, true)
+	addToTrie(root, keywords, KEYWORD, false, false)
+	addToTrie(root, tableIndicatorCommands, COMMAND, true, false)
+	addToTrie(root, tableIndicatorKeywords, KEYWORD, true, false)
+	addToTrie(root, booleanValues, BOOLEAN, false, false)
+	addToTrie(root, nullValues, NULL, false, false)
+	addToTrie(root, procedureNames, PROC_INDICATOR, false, false)
+	addToTrie(root, ctes, CTE_INDICATOR, false, false)
+	addToTrie(root, alias, ALIAS_INDICATOR, false, false)
 
 	return root
 }
 
-func addToTrie(root *trieNode, words []string, tokenType TokenType, isTableIndicator bool) {
-	for _, word := range words {
+func addToTrie(root *trieNode, words []string, tokenType TokenType, isTableIndicator bool, recordCommandIdx bool) {
+	for i, word := range words {
 		node := root
 		// Convert to uppercase for case-insensitive matching
 		for _, ch := range strings.ToUpper(word) {
@@ -331,10 +330,90 @@ func addToTrie(root *trieNode, words []string, tokenType TokenType, isTableIndic
 		node.isEnd = true
 		node.tokenType = tokenType
 		node.isTableIndicator = isTableIndicator
+		if recordCommandIdx {
+			node.commandIdx = uint8(i + 1)
+		}
 	}
 }
 
-var keywordRoot = buildCombinedTrie()
+// shrinkBuilderString returns s from b, cloning it if the builder's backing
+// buffer is significantly larger than s to avoid pinning oversized allocations
+// (e.g. after stripping large comments or collapsing large IN lists).
+// Empty strings are returned as "" so a zero-length slice never pins b's buffer.
+func shrinkBuilderString(b *strings.Builder, s string) string {
+	if len(s) == 0 {
+		return ""
+	}
+	slack := b.Cap() - len(s)
+	if slack > 64 && slack > len(s)/4 {
+		return strings.Clone(s)
+	}
+	return s
+}
+
+// writeASCIIUpper writes strings.ToUpper(s) into b without allocating for ASCII inputs.
+func writeASCIIUpper(b *strings.Builder, s string) {
+	hasLower := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 128 {
+			b.WriteString(strings.ToUpper(s))
+			return
+		}
+		if c >= 'a' && c <= 'z' {
+			hasLower = true
+		}
+	}
+	if !hasLower {
+		b.WriteString(s)
+		return
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+}
+
+var (
+	asciiTrieIndex     = buildASCIITrieIndex()
+	asciiUnquotedIdent = buildASCIIUnquotedIdent()
+	keywordRoot        = buildCombinedTrie()
+)
+
+func buildASCIITrieIndex() [128]int8 {
+	var t [128]int8
+	for i := range t {
+		t[i] = -1
+	}
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = int8(c - 'A')
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = int8(c - 'a')
+	}
+	t['_'] = 26
+	return t
+}
+
+func buildASCIIUnquotedIdent() [128]bool {
+	var t [128]bool
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = true
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = true
+	}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = true
+	}
+	for _, c := range []byte{'_', '.', '?', '$', '#', '/', '@', '!'} {
+		t[c] = true
+	}
+	return t
+}
 
 // TODO: Optimize these functions to work with rune positions instead of string operations
 // They are currently used by obfuscator and normalizer, which we'll optimize later
@@ -442,16 +521,6 @@ func isOperator(ch rune) bool {
 // isWildcard checks if a rune is a wildcard (*)
 func isWildcard(ch rune) bool {
 	return ch == '*'
-}
-
-// isSinglelineComment checks if two runes are a single line comment (--)
-func isSingleLineComment(ch rune, nextCh rune) bool {
-	return ch == '-' && nextCh == '-'
-}
-
-// isMultiLineComment checks if two runes are a multi line comment (/*)
-func isMultiLineComment(ch rune, nextCh rune) bool {
-	return ch == '/' && nextCh == '*'
 }
 
 // isPunctuation checks if a rune is a punctuation character
