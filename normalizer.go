@@ -300,6 +300,7 @@ const (
 	metaPrevAllowsTableList
 	metaPrevAllowsFuncAsTable
 	metaAfterTableForIfExists
+	metaDMLActive
 )
 
 const (
@@ -332,6 +333,13 @@ type metadataState struct {
 	nonTableFromParens uint64
 	cteBodyEndDepths   [8]int32
 
+	mssqlDML         bool
+	dml              dmlTargetState
+	dmlCmd           uint8
+	dmlTopSeen       bool
+	dmlPercentOK     bool
+	dmlTopDepth      int32
+	pendingDMLTarget string
 	pendingCTEName   string
 	pendingFuncTable string
 	inlineCTEs       [4]string
@@ -344,6 +352,8 @@ func (m *metadataState) isIdle() bool {
 
 func (m *metadataState) resetStatement() {
 	m.flags = 0
+	m.dml = dmlNone
+	m.pendingDMLTarget = ""
 	m.stmtFlags = 0
 	m.tableList = tableListNone
 	m.parenDepth = 0
@@ -710,7 +720,7 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 	var groupablePlaceholder groupablePlaceholder
 	var headState headState
 	var colonCtx colonContext
-	metaState := metadataState{dbms: lexer.config.DBMS}
+	metaState := metadataState{dbms: lexer.config.DBMS, mssqlDML: lexer.config.DBMS == DBMSSQLServer}
 
 	var lastValueToken *LastValueToken
 	collectMeta := n.shouldCollectMetadata()
@@ -726,6 +736,9 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 		}
 		n.normalizeSQL(token, lastValueToken, normalizedSQLBuilder, &groupablePlaceholder, &headState, &colonCtx, lexerOpts...)
 		if token.Type == EOF {
+			if collectMeta && metaState.dml == dmlPendingTarget {
+				metaState.flushPendingDML(meta, statementMetadata)
+			}
 			break
 		}
 		if isValueToken(token) {
@@ -822,6 +835,9 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 					state.flags = state.classifyTableIndicator(token, lastValueToken, false)
 				}
 			}
+			if state.mssqlDML && n.config.CollectTables {
+				state.dmlEnter(token, lastValueToken)
+			}
 			return
 		case KEYWORD:
 			if n.config.CollectTables && state.isTableIndicatorToken(token) {
@@ -855,13 +871,18 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 	}
 
 	tokenVal := token.Value
-	if token.Type == QUOTED_IDENT {
+	quoted := token.Type == QUOTED_IDENT
+	if quoted {
 		tokenVal = trimQuotes(token)
 		if n.shouldStripIdentifierQuotes(token, lastValueToken) {
 			// trim quotes and set the token type to IDENT
 			token.Value = tokenVal
 			token.Type = IDENT
 		}
+	}
+
+	if state.dml != dmlNone && state.dmlStep(token, tokenVal, quoted, meta, statementMetadata) {
+		return
 	}
 
 	if token.Type == PUNCTUATION && token.Value == ";" {
@@ -984,6 +1005,13 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		state.flags = metaAfterTableForIfExists
 	} else {
 		state.flags = 0
+	}
+
+	if token.Type == COMMAND && state.mssqlDML {
+		state.dmlEnter(token, lastValueToken)
+	}
+	if state.dml != dmlNone {
+		state.flags |= metaDMLActive
 	}
 }
 

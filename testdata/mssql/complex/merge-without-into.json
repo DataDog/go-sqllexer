@@ -1,0 +1,15 @@
+{
+    "input": "MERGE dbo.t AS t USING dbo.s AS s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a);",
+    "outputs": [
+      {
+        "expected": "MERGE dbo.t USING dbo.s ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT ( a ) VALUES ( s.a )",
+        "statement_metadata": {
+          "size": 27,
+          "tables": ["dbo.t","dbo.s"],
+          "commands": ["MERGE","DELETE","INSERT"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

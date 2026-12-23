@@ -1,0 +1,15 @@
+{
+    "input": "WITH x AS (SELECT id FROM dbo.a WHERE b = 1) DELETE dbo.orders WHERE id IN (SELECT id FROM x)",
+    "outputs": [
+      {
+        "expected": "WITH x AS ( SELECT id FROM dbo.a WHERE b = ? ) DELETE dbo.orders WHERE id IN ( SELECT id FROM x )",
+        "statement_metadata": {
+          "size": 27,
+          "tables": ["dbo.a","dbo.orders"],
+          "commands": ["SELECT","DELETE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

@@ -1,0 +1,15 @@
+{
+    "input": "INSERT dbo.x(id, name) VALUES (1, 'a')",
+    "outputs": [
+      {
+        "expected": "INSERT dbo.x ( id, name ) VALUES ( ? )",
+        "statement_metadata": {
+          "size": 11,
+          "tables": ["dbo.x"],
+          "commands": ["INSERT"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

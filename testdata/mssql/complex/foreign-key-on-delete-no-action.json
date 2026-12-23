@@ -1,0 +1,15 @@
+{
+    "input": "ALTER TABLE dbo.a ADD CONSTRAINT fk FOREIGN KEY (b) REFERENCES dbo.b (id) ON DELETE NO ACTION ON UPDATE CASCADE",
+    "outputs": [
+      {
+        "expected": "ALTER TABLE dbo.a ADD CONSTRAINT fk FOREIGN KEY ( b ) REFERENCES dbo.b ( id ) ON DELETE NO ACTION ON UPDATE CASCADE",
+        "statement_metadata": {
+          "size": 22,
+          "tables": ["dbo.a"],
+          "commands": ["ALTER","DELETE","UPDATE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }
