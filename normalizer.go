@@ -330,8 +330,10 @@ type metadataState struct {
 	cteColListDepth    int32
 	funcHintEndDepth   int32
 	nonTableFromParens uint64
+	fromMask           uint64
 	cteBodyEndDepths   [8]int32
 
+	fromWithPending  bool
 	pendingCTEName   string
 	pendingFuncTable string
 	inlineCTEs       [4]string
@@ -344,6 +346,8 @@ func (m *metadataState) isIdle() bool {
 
 func (m *metadataState) resetStatement() {
 	m.flags = 0
+	m.fromMask = 0
+	m.fromWithPending = false
 	m.stmtFlags = 0
 	m.tableList = tableListNone
 	m.parenDepth = 0
@@ -621,6 +625,7 @@ func (m *metadataState) classifyTableIndicator(token *Token, lastValueToken *Las
 				if lastValueToken != nil && lastValueToken.Type == KEYWORD && strings.EqualFold(lastValueToken.Value, "DISTINCT") {
 					return 0
 				}
+				m.startFromList()
 				return metaPrevTableIndicator | metaPrevAllowsTableList
 			}
 			if strings.EqualFold(token.Value, "INTO") {
@@ -786,6 +791,10 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 	// table list, not tracking a CTE, and not after TABLE [IF [NOT]], most tokens
 	// (literals, placeholders, operators, commas, non-table keywords, plain idents)
 	// need no state updates at all.
+	if state.fromMask != 0 {
+		state.fromListStep(token)
+	}
+
 	if state.isIdle() {
 		switch token.Type {
 		case IDENT:
@@ -833,6 +842,10 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 				return
 			}
 			switch token.Value {
+			case ",":
+				if state.fromMask != 0 && state.inFromList() {
+					state.tableList = tableListExpectTable
+				}
 			case "(":
 				state.openParen(lastValueToken)
 			case ")":
@@ -946,7 +959,8 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 	case PUNCTUATION:
 		switch token.Value {
 		case ",":
-			if state.tableList == tableListAfterTable || state.tableList == tableListAfterAlias {
+			if state.tableList == tableListAfterTable || state.tableList == tableListAfterAlias ||
+				(state.fromMask != 0 && state.inFromList()) {
 				state.tableList = tableListExpectTable
 			} else {
 				state.tableList = tableListNone
