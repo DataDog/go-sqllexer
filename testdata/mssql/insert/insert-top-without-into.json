@@ -1,0 +1,15 @@
+{
+    "input": "INSERT TOP (10) dbo.x SELECT * FROM dbo.y",
+    "outputs": [
+      {
+        "expected": "INSERT TOP ( ? ) dbo.x SELECT * FROM dbo.y",
+        "statement_metadata": {
+          "size": 22,
+          "tables": ["dbo.x","dbo.y"],
+          "commands": ["INSERT","SELECT"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

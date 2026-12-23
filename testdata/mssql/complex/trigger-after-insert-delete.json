@@ -1,0 +1,15 @@
+{
+    "input": "CREATE TRIGGER trg ON dbo.x AFTER INSERT, DELETE AS SELECT 1",
+    "outputs": [
+      {
+        "expected": "CREATE TRIGGER trg ON dbo.x AFTER INSERT, DELETE AS SELECT ?",
+        "statement_metadata": {
+          "size": 24,
+          "tables": [],
+          "commands": ["CREATE","INSERT","DELETE","SELECT"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }
