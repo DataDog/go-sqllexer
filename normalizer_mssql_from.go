@@ -14,6 +14,7 @@ func (m *metadataState) inFromList() bool {
 func (m *metadataState) startFromList() {
 	if m.dbms == DBMSSQLServer && m.parenDepth < 64 {
 		m.fromMask |= 1 << uint(m.parenDepth)
+		m.fromJustStarted = true
 	}
 }
 
@@ -34,7 +35,12 @@ func isFromListTerminator(value string) bool {
 	case 'g':
 		return len(value) == 5 && strings.EqualFold(value, "GROUP") || len(value) == 2 && strings.EqualFold(value, "GO")
 	case 'o':
-		return len(value) == 5 && strings.EqualFold(value, "ORDER") || len(value) == 6 && strings.EqualFold(value, "OPTION")
+		return len(value) == 5 && strings.EqualFold(value, "ORDER") || len(value) == 6 && strings.EqualFold(value, "OPTION") ||
+			len(value) == 4 && strings.EqualFold(value, "OPEN")
+	case 'b':
+		return len(value) == 6 && strings.EqualFold(value, "BACKUP")
+	case 'c':
+		return len(value) == 5 && strings.EqualFold(value, "CLOSE")
 	case 'h':
 		return len(value) == 6 && strings.EqualFold(value, "HAVING")
 	case 'u':
@@ -45,15 +51,16 @@ func isFromListTerminator(value string) bool {
 		return len(value) == 3 && strings.EqualFold(value, "SET")
 	case 'e':
 		return len(value) == 3 && strings.EqualFold(value, "END") || len(value) == 4 && strings.EqualFold(value, "ELSE") ||
-			len(value) == 6 && strings.EqualFold(value, "EXCEPT")
+			len(value) == 6 && (strings.EqualFold(value, "EXCEPT") || strings.EqualFold(value, "ENABLE"))
 	case 'i':
 		return len(value) == 2 && strings.EqualFold(value, "IF") || len(value) == 9 && strings.EqualFold(value, "INTERSECT")
 	case 'p':
 		return len(value) == 5 && strings.EqualFold(value, "PRINT")
 	case 'r':
-		return len(value) == 6 && strings.EqualFold(value, "RETURN")
+		return len(value) == 6 && strings.EqualFold(value, "RETURN") || len(value) == 7 && strings.EqualFold(value, "RESTORE")
 	case 'd':
-		return len(value) == 7 && strings.EqualFold(value, "DECLARE")
+		return len(value) == 7 && (strings.EqualFold(value, "DECLARE") || strings.EqualFold(value, "DISABLE")) ||
+			len(value) == 10 && strings.EqualFold(value, "DEALLOCATE")
 	}
 	return false
 }
@@ -71,6 +78,18 @@ func isJoinLikeCommand(value string) bool {
 }
 
 func (m *metadataState) fromListStep(token *Token) {
+	if m.fromJustStarted {
+		m.fromJustStarted = false
+		switch token.Type {
+		case IDENT, QUOTED_IDENT, FUNCTION:
+		case PUNCTUATION:
+			if token.Value != "(" {
+				m.endFromList()
+			}
+		default:
+			m.endFromList()
+		}
+	}
 	if m.fromWithPending {
 		m.fromWithPending = false
 		if token.Type != PUNCTUATION || token.Value != "(" {

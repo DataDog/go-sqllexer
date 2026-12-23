@@ -334,6 +334,7 @@ type metadataState struct {
 	cteBodyEndDepths   [8]int32
 
 	fromWithPending  bool
+	fromJustStarted  bool
 	pendingCTEName   string
 	pendingFuncTable string
 	inlineCTEs       [4]string
@@ -348,6 +349,7 @@ func (m *metadataState) resetStatement() {
 	m.flags = 0
 	m.fromMask = 0
 	m.fromWithPending = false
+	m.fromJustStarted = false
 	m.stmtFlags = 0
 	m.tableList = tableListNone
 	m.parenDepth = 0
