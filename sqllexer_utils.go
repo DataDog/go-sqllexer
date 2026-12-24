@@ -28,12 +28,16 @@ const (
 	DBMSDB2 DBMSType = "ibm_db2"
 	// DBMSSnowflake is a Snowflake Server
 	DBMSSnowflake DBMSType = "snowflake"
+	// DBMSSQLite is SQLite
+	DBMSSQLite       DBMSType = "sqlite"
+	DBMSSQLiteAlias1 DBMSType = "sqlite3"
 )
 
 var dbmsAliases = map[DBMSType]DBMSType{
 	DBMSSQLServerAlias1: DBMSSQLServer,
 	DBMSSQLServerAlias2: DBMSSQLServer,
 	DBMSPostgresAlias1:  DBMSPostgres,
+	DBMSSQLiteAlias1:    DBMSSQLite,
 }
 
 func getDBMSFromAlias(alias DBMSType) DBMSType {
