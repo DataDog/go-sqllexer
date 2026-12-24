@@ -154,6 +154,7 @@ Use the `-dbms` flag to specify the database type:
 - `oracle` - Oracle
 - `snowflake` - Snowflake
 - `ibm_db2` - IBM Db2 LUW
+- `sqlite` - SQLite
 
 ## Testing
 
