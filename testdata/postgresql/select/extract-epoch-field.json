@@ -4,9 +4,8 @@
     {
       "expected": "SELECT EXTRACT ( ? FROM created_at ) FROM events",
       "statement_metadata": {
-        "size": 22,
+        "size": 12,
         "tables": [
-          "created_at",
           "events"
         ],
         "commands": [

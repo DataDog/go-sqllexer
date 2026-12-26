@@ -4,9 +4,10 @@
     {
       "expected": "DELETE FROM user_logins USING users WHERE user_logins.user_id = users.id AND users.status = ?",
       "statement_metadata": {
-        "size": 17,
+        "size": 22,
         "tables": [
-          "user_logins"
+          "user_logins",
+          "users"
         ],
         "commands": [
           "DELETE"

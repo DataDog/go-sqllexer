@@ -1,11 +1,14 @@
+// Unless explicitly stated otherwise all files in this repository are licensed
+// under the MIT License.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2023-present Datadog, Inc.
+
 package sqllexer
 
 import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 )
 
 func TestNormalizer(t *testing.T) {
@@ -273,22 +276,22 @@ multiline comment */
 			input:    `REVOKE ALL ON SCHEMA datadog FROM datadog`,
 			expected: "REVOKE ALL ON SCHEMA datadog FROM datadog",
 			statementMetadata: StatementMetadata{
-				Tables:     []string{"datadog"},
+				Tables:     []string{},
 				Comments:   []string{},
 				Commands:   []string{"REVOKE"},
 				Procedures: []string{},
-				Size:       13,
+				Size:       6,
 			},
 		},
 		{
 			input:    "/* Testing explicit table SQL expression */ WITH T1 AS (SELECT PNO , PNAME , COLOR , WEIGHT , CITY FROM P WHERE CITY = ?), T2 AS (SELECT PNO, PNAME, COLOR, WEIGHT, CITY, ? * WEIGHT AS NEW_WEIGHT, ? AS NEW_CITY FROM T1), T3 AS ( SELECT PNO , PNAME, COLOR, NEW_WEIGHT AS WEIGHT, NEW_CITY AS CITY FROM T2), T4 AS ( TABLE P EXCEPT CORRESPONDING TABLE T1) TABLE T4 UNION CORRESPONDING TABLE T3",
 			expected: "WITH T1 AS ( SELECT PNO, PNAME, COLOR, WEIGHT, CITY FROM P WHERE CITY = ? ), T2 AS ( SELECT PNO, PNAME, COLOR, WEIGHT, CITY, ? * WEIGHT, ? FROM T1 ), T3 AS ( SELECT PNO, PNAME, COLOR, NEW_WEIGHT, NEW_CITY FROM T2 ), T4 AS ( TABLE P EXCEPT CORRESPONDING TABLE T1 ) TABLE T4 UNION CORRESPONDING TABLE T3",
 			statementMetadata: StatementMetadata{
-				Tables:     []string{"P", "T2", "T4", "T3"},
+				Tables:     []string{"P"},
 				Comments:   []string{"/* Testing explicit table SQL expression */"},
 				Commands:   []string{"SELECT"},
 				Procedures: []string{},
-				Size:       56,
+				Size:       50,
 			},
 		},
 		{
@@ -427,8 +430,8 @@ multiline comment */
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -496,8 +499,8 @@ func TestNormalizerNotCollectMetadata(t *testing.T) {
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -555,8 +558,8 @@ func TestNormalizerFormatting(t *testing.T) {
 			)
 			for _, query := range test.queries {
 				got, _, err := normalizer.Normalize(query)
-				assert.NoError(t, err)
-				assert.Equal(t, test.expected, got)
+				assertNoError(t, err)
+				assertEqual(t, test.expected, got)
 			}
 		})
 	}
@@ -628,15 +631,15 @@ func TestNormalizerRepeatedExecution(t *testing.T) {
 			input := test.input
 			for i := 0; i < 10; i++ {
 				got, statementMetadata, err := normalizer.Normalize(input)
-				assert.NoError(t, err)
-				assert.Equal(t, test.expected, got)
-				assert.Equal(t, test.statementMetadata.Commands, statementMetadata.Commands)
-				assert.Equal(t, test.statementMetadata.Tables, statementMetadata.Tables)
+				assertNoError(t, err)
+				assertEqual(t, test.expected, got)
+				assertEqual(t, test.statementMetadata.Commands, statementMetadata.Commands)
+				assertEqual(t, test.statementMetadata.Tables, statementMetadata.Tables)
 				// comments are stripped after the first execution
 				if i == 0 {
-					assert.Equal(t, test.statementMetadata.Comments, statementMetadata.Comments)
+					assertEqual(t, test.statementMetadata.Comments, statementMetadata.Comments)
 				} else {
-					assert.Equal(t, []string{}, statementMetadata.Comments)
+					assertEqual(t, []string{}, statementMetadata.Comments)
 				}
 				input = got
 			}
@@ -1154,8 +1157,8 @@ func TestNormalizeDeobfuscatedSQL(t *testing.T) {
 				WithKeepIdentifierQuotation(test.normalizationConfig.KeepIdentifierQuotation),
 			)
 			got, statementMetadata, err := normalizer.Normalize(test.input, test.lexerOptions...)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -1170,9 +1173,9 @@ func TestNormalizeMySQLPerformanceSchemaQualifiedIdentifiers(t *testing.T) {
 
 	normalizer := NewNormalizer(WithCollectTables(true))
 	got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSMySQL))
-	assert.NoError(t, err)
-	assert.Equal(t, expected, got)
-	assert.Equal(t, []string{"performance_schema.events_statements_summary_by_digest"}, metadata.Tables)
+	assertNoError(t, err)
+	assertEqual(t, expected, got)
+	assertEqual(t, []string{"performance_schema.events_statements_summary_by_digest"}, metadata.Tables)
 }
 
 func TestNormalizeMySQLSpacedQualifiedNameBeforeParentheses(t *testing.T) {
@@ -1187,8 +1190,8 @@ func TestNormalizeMySQLSpacedQualifiedNameBeforeParentheses(t *testing.T) {
 
 	for _, tt := range tests {
 		got, _, err := normalizer.Normalize(tt.spaced, WithDBMS(DBMSMySQL))
-		assert.NoError(t, err)
-		assert.Equal(t, tt.adjacent, got)
+		assertNoError(t, err)
+		assertEqual(t, tt.adjacent, got)
 	}
 }
 
@@ -1299,7 +1302,7 @@ func TestGroupObfuscatedValues(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			normalizer := NewNormalizer()
 			got, _, _ := normalizer.Normalize(test.input)
-			assert.Equal(t, test.expected, got)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1381,8 +1384,8 @@ func TestNormalizerStoredProcedure(t *testing.T) {
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -1415,7 +1418,7 @@ func TestNormalizerWithoutSpaceBetweenParentheses(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			normalizer := NewNormalizer(WithRemoveSpaceBetweenParentheses(true))
 			got, _, _ := normalizer.Normalize(test.input)
-			assert.Equal(t, test.expected, got)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1439,7 +1442,7 @@ func TestNormalizerKeepTrailingSemicolon(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			normalizer := NewNormalizer(WithKeepTrailingSemicolon(true))
 			got, _, _ := normalizer.Normalize(test.input)
-			assert.Equal(t, test.expected, got)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1509,8 +1512,8 @@ func TestNormalizerCTEWithoutCollectTables(t *testing.T) {
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
@@ -1561,8 +1564,8 @@ func TestNormalizerCTEASWithAliasRemoval(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.input, func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1597,8 +1600,8 @@ func TestNormalizerCTEASWithAliasRemovalOptions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			normalizer := NewNormalizer(append([]normalizerOption{WithKeepSQLAlias(false)}, test.opts...)...)
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1607,8 +1610,8 @@ func TestObfuscateAndNormalizeCTEASMaterialized(t *testing.T) {
 	obfuscator := NewObfuscator()
 	normalizer := NewNormalizer(WithKeepSQLAlias(false))
 	got, _, err := ObfuscateAndNormalize("WITH c AS MATERIALIZED (SELECT 1 AS v FROM t WHERE id = 42) SELECT * FROM c AS x", obfuscator, normalizer)
-	assert.NoError(t, err)
-	assert.Equal(t, "WITH c AS MATERIALIZED ( SELECT ? FROM t WHERE id = ? ) SELECT * FROM c", got)
+	assertNoError(t, err)
+	assertEqual(t, "WITH c AS MATERIALIZED ( SELECT ? FROM t WHERE id = ? ) SELECT * FROM c", got)
 }
 
 func TestNormalizerCastASWithAliasRemoval(t *testing.T) {
@@ -1659,8 +1662,8 @@ func TestNormalizerCastASWithAliasRemoval(t *testing.T) {
 	for _, test := range tests {
 		t.Run(string(test.dbms)+" "+test.input, func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input, WithDBMS(test.dbms))
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1695,8 +1698,8 @@ func TestNormalizerCastASWithAliasRemovalOptions(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			normalizer := NewNormalizer(append([]normalizerOption{WithKeepSQLAlias(false)}, test.opts...)...)
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.want, got)
+			assertNoError(t, err)
+			assertEqual(t, test.want, got)
 		})
 	}
 }
@@ -1705,8 +1708,8 @@ func TestObfuscateAndNormalizeCastAS(t *testing.T) {
 	obfuscator := NewObfuscator()
 	normalizer := NewNormalizer(WithKeepSQLAlias(false))
 	got, _, err := ObfuscateAndNormalize("SELECT CAST('42' AS integer) AS v FROM t AS a WHERE id IN (CAST(1 AS bigint), 2)", obfuscator, normalizer)
-	assert.NoError(t, err)
-	assert.Equal(t, "SELECT CAST ( ? AS integer ) FROM t WHERE id IN ( CAST ( ? AS bigint ), ? )", got)
+	assertNoError(t, err)
+	assertEqual(t, "SELECT CAST ( ? AS integer ) FROM t WHERE id IN ( CAST ( ? AS bigint ), ? )", got)
 }
 
 func TestNormalizerOracleBindVariables(t *testing.T) {
@@ -1815,8 +1818,8 @@ func TestNormalizerOracleBindVariables(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}
@@ -1871,18 +1874,19 @@ func TestNormalizerColonPrefixNegativeCases(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got, _, err := normalizer.Normalize(test.input)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got, "Test case: %s", test.name)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 		})
 	}
 }
 
 func assertStatementMetadataEqual(t *testing.T, expected, actual *StatementMetadata) {
-	assert.Equal(t, expected.Size, actual.Size)
-	assert.Equal(t, expected.Tables, actual.Tables)
-	assert.Equal(t, expected.Comments, actual.Comments)
-	assert.Equal(t, expected.Commands, actual.Commands)
-	assert.Equal(t, expected.Procedures, actual.Procedures)
+	t.Helper()
+	assertEqual(t, expected.Size, actual.Size)
+	assertEqual(t, expected.Tables, actual.Tables)
+	assertEqual(t, expected.Comments, actual.Comments)
+	assertEqual(t, expected.Commands, actual.Commands)
+	assertEqual(t, expected.Procedures, actual.Procedures)
 }
 
 // TestNormalizerDoesNotPinLargeBackingArrays verifies that the Normalize function
@@ -1906,53 +1910,307 @@ func TestNormalizeMixedQuoteQualifiedIdentifier(t *testing.T) {
 		input := `SELECT * FROM example_schema."orders-dash"`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, input, got)
-		assert.Equal(t, []string{`example_schema."orders-dash"`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, input, got)
+		assertEqual(t, []string{`example_schema."orders-dash"`}, metadata.Tables)
 	})
 
 	t.Run("quoted schema, unquoted table", func(t *testing.T) {
 		input := `SELECT * FROM "example_schema".orders_underscore`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM example_schema.orders_underscore`, got)
-		assert.Equal(t, []string{`example_schema.orders_underscore`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM example_schema.orders_underscore`, got)
+		assertEqual(t, []string{`example_schema.orders_underscore`}, metadata.Tables)
 	})
 
 	t.Run("quoted schema, quoted table", func(t *testing.T) {
 		input := `SELECT * FROM "example_schema"."orders-hyphen"`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM example_schema.orders-hyphen`, got)
-		assert.Equal(t, []string{`example_schema.orders-hyphen`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM example_schema.orders-hyphen`, got)
+		assertEqual(t, []string{`example_schema.orders-hyphen`}, metadata.Tables)
 	})
 
 	t.Run("truncated identifier", func(t *testing.T) {
 		input := `SELECT * FROM schema."tbl`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, input, got)
-		assert.Equal(t, []string{`schema."tbl`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, input, got)
+		assertEqual(t, []string{`schema."tbl`}, metadata.Tables)
 	})
 
 	t.Run("truncated quoted component treats hyphen as an operator", func(t *testing.T) {
 		input := `SELECT * FROM schema."t-x`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM schema."t - x`, got)
-		assert.Equal(t, []string{`schema."t`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM schema."t - x`, got)
+		assertEqual(t, []string{`schema."t`}, metadata.Tables)
 	})
 
 	t.Run("multi part mixed quote identifier", func(t *testing.T) {
 		input := `SELECT * FROM a."b".c."d-e"`
 		normalizer := NewNormalizer(WithCollectTables(true))
 		got, metadata, err := normalizer.Normalize(input, WithDBMS(DBMSPostgres))
-		assert.NoError(t, err)
-		assert.Equal(t, `SELECT * FROM a."b".c."d-e"`, got)
-		assert.Equal(t, []string{`a."b".c."d-e"`}, metadata.Tables)
+		assertNoError(t, err)
+		assertEqual(t, `SELECT * FROM a."b".c."d-e"`, got)
+		assertEqual(t, []string{`a."b".c."d-e"`}, metadata.Tables)
 	})
+}
+
+func TestNormalizerTableMetadataExtraction(t *testing.T) {
+	tests := []struct {
+		name           string
+		input          string
+		lexerOpts      []lexerOption
+		expectedTables []string
+	}{
+		{
+			name:           "MySQL INSERT ON DUPLICATE KEY UPDATE does not collect columns",
+			input:          "INSERT INTO orders (id, col1, col2, col3) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE col1 = ?, col2 = ?, col3 = ?",
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "MySQL multi-table UPDATE collects comma-separated tables",
+			input:          "UPDATE orders o, customers c SET o.status = ?, c.updated_at = ? WHERE o.customer_id = c.id",
+			expectedTables: []string{"orders", "customers"},
+		},
+		{
+			name:           "Oracle SELECT INTO bind variables does not collect variables",
+			input:          "SELECT a, b, c INTO :v1, :v2, :v3 FROM employees WHERE id = :id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSOracle)},
+			expectedTables: []string{"employees"},
+		},
+		{
+			name:           "Oracle SELECT INTO unprefixed variables does not collect comma list",
+			input:          "SELECT a, b, c INTO v1, v2, v3, v4 FROM employees WHERE id = ?",
+			expectedTables: []string{"v1", "employees"},
+		},
+		{
+			name:           "Oracle BULK COLLECT INTO does not collect collection variables",
+			input:          "SELECT a, b BULK COLLECT INTO v_a, v_b, v_c FROM employees",
+			expectedTables: []string{"employees"},
+		},
+		{
+			name:           "SQL Server DELETE FROM OUTPUT does not collect output columns",
+			input:          "DELETE FROM dbo.orders OUTPUT deleted.id, deleted.org_id, deleted.status WHERE id = ?",
+			expectedTables: []string{"dbo.orders"},
+		},
+		{
+			name:           "SQL Server DELETE FROM with alias and OUTPUT does not collect output columns",
+			input:          "DELETE FROM dbo.orders o OUTPUT deleted.id, deleted.org_id WHERE o.id = ?",
+			expectedTables: []string{"dbo.orders"},
+		},
+		{
+			name:           "PostgreSQL IS DISTINCT FROM and IS NOT DISTINCT FROM",
+			input:          "INSERT INTO metrics (id, val, status) VALUES (?, ?, ?) ON CONFLICT (id) DO UPDATE SET val = excluded.val, status = excluded.status WHERE metrics.val IS DISTINCT FROM excluded.val OR metrics.status IS NOT DISTINCT FROM excluded.status",
+			expectedTables: []string{"metrics"},
+		},
+		{
+			name:           "PostgreSQL EXTRACT FROM column and function",
+			input:          "SELECT EXTRACT(EPOCH FROM age(now(), xact_start)), EXTRACT(EPOCH FROM updated_at) FROM pg_stat_activity",
+			expectedTables: []string{"pg_stat_activity"},
+		},
+		{
+			name:           "PostgreSQL EXTRACT FROM subquery still collects inner table",
+			input:          "SELECT EXTRACT(EPOCH FROM (SELECT MAX(ts) FROM events)) FROM users",
+			expectedTables: []string{"events", "users"},
+		},
+		{
+			name:           "TRIM, SUBSTRING, and OVERLAY FROM do not collect expressions",
+			input:          "SELECT TRIM(BOTH ? FROM col_a), SUBSTRING(col_b FROM ? FOR ?), OVERLAY(col_c PLACING ? FROM ? FOR ?) FROM users",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "EXTRACT, TRIM, SUBSTRING, and OVERLAY with space before paren do not collect expressions",
+			input:          "SELECT EXTRACT (EPOCH FROM created_at), TRIM (BOTH ? FROM col_a), SUBSTRING (col_b FROM ? FOR ?), OVERLAY (col_c PLACING ? FROM ? FOR ?) FROM events",
+			expectedTables: []string{"events"},
+		},
+		{
+			name:           "ALTER TABLE ADD/DROP COLUMN IF NOT EXISTS does not collect columns",
+			input:          "ALTER TABLE se_tooling.tse_ticket ADD COLUMN IF NOT EXISTS priority_level TEXT, ADD COLUMN IF NOT EXISTS impact TEXT, DROP COLUMN IF EXISTS legacy_col",
+			expectedTables: []string{"se_tooling.tse_ticket"},
+		},
+		{
+			name:           "ALTER TABLE IF EXISTS collects table but not subsequent ADD COLUMN IF NOT EXISTS",
+			input:          "ALTER TABLE IF EXISTS se_tooling.tse_ticket ADD COLUMN IF NOT EXISTS priority_level TEXT",
+			expectedTables: []string{"se_tooling.tse_ticket"},
+		},
+		{
+			name:           "CREATE and DROP TABLE IF NOT EXISTS collect tables including no-space parens",
+			input:          "CREATE TABLE IF NOT EXISTS users(id INT); DROP TABLE IF EXISTS old_users, archived_users",
+			expectedTables: []string{"users", "old_users", "archived_users"},
+		},
+		{
+			name:           "CREATE INDEX IF NOT EXISTS does not collect index as table",
+			input:          "CREATE INDEX IF NOT EXISTS idx_users_email ON users (email)",
+			expectedTables: []string{},
+		},
+		{
+			name:           "INSERT INTO with no space before column list still collects table",
+			input:          "INSERT INTO users(id, name) VALUES (?, ?)",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Table-valued functions after FROM and JOIN are not collected",
+			input:          "SELECT * FROM unnest(?) WITH ORDINALITY AS t (id, ord) LEFT JOIN jsonb_to_recordset(?) AS r (name TEXT) ON r.name = t.id JOIN real_table rt ON rt.id = t.id",
+			expectedTables: []string{"real_table"},
+		},
+		{
+			name:           "FOR UPDATE NOWAIT does not collect NOWAIT as table",
+			input:          "SELECT * FROM users WHERE id = ? FOR UPDATE NOWAIT",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Multi-CTE and WITH RECURSIVE exclude all CTE names",
+			input:          "CREATE TEMP TABLE tmp_result AS (WITH RECURSIVE child_orgs AS (SELECT id FROM orgs UNION ALL SELECT o.id FROM orgs o JOIN child_orgs c ON o.parent_id = c.id), children_of_base AS (SELECT * FROM child_orgs), partner_children(id) AS MATERIALIZED (SELECT id FROM children_of_base) SELECT * FROM partner_children)",
+			expectedTables: []string{"tmp_result", "orgs"},
+		},
+		{
+			name:           "Multi-CTE with PostgreSQL SEARCH clause excludes subsequent CTEs",
+			input:          "WITH RECURSIVE t(n) AS (SELECT id FROM nodes) SEARCH DEPTH FIRST BY n SET ord, u AS NOT MATERIALIZED (SELECT * FROM t) SELECT * FROM u",
+			expectedTables: []string{"nodes"},
+		},
+		{
+			name:           "More than four CTEs overflow inline storage into map cleanly",
+			input:          "WITH c1 AS (SELECT * FROM t1), c2 AS (SELECT * FROM c1), c3 AS (SELECT * FROM c2), c4 AS (SELECT * FROM c3), C5 AS (SELECT * FROM c4), c6 AS (SELECT * FROM c5 JOIN t2 ON c5.id = t2.id) SELECT * FROM c6",
+			expectedTables: []string{"t1", "t2"},
+		},
+		{
+			name:           "Comma-separated FROM tables with aliases, AS, and ONLY",
+			input:          "SELECT * FROM ONLY events e, tickets AS t, ONLY users u WHERE e.id = t.event_id AND u.id = t.user_id",
+			expectedTables: []string{"events", "tickets", "users"},
+		},
+		{
+			name:           "ClickHouse SETTINGS after FROM does not collect setting names",
+			input:          "SELECT * FROM events SETTINGS max_threads = ?, max_memory_usage = ?",
+			expectedTables: []string{"events"},
+		},
+		{
+			name:           "FETCH FIRST ROWS ONLY does not treat ONLY as table indicator",
+			input:          "SELECT * FROM users FETCH FIRST ? ROWS ONLY",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Cursor FETCH FROM and FETCH INTO do not collect cursor or variables",
+			input:          "OPEN cur; FETCH NEXT FROM order_cursor INTO v_id; LOOP FETCH cur INTO a; END LOOP; SELECT fetch FROM users",
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "Oracle SELECT INTO variable does not collect target variable",
+			input:          "SELECT COUNT(*) INTO total FROM orders",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSOracle)},
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "MySQL SELECT INTO variable does not collect target variable",
+			input:          "SELECT COUNT(*) INTO total FROM orders",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSMySQL)},
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "SQL Server SELECT INTO still collects target table",
+			input:          "SELECT * INTO new_orders FROM orders WHERE status = ?",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"new_orders", "orders"},
+		},
+		{
+			name:           "REVOKE ON TABLE collects table but not grantee after FROM",
+			input:          "REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE orders FROM app_role; SELECT * FROM users",
+			expectedTables: []string{"orders", "users"},
+		},
+		{
+			name:           "REVOKE in semicolon-less batch does not suppress subsequent FROM or UPDATE",
+			input:          "REVOKE SELECT ON t FROM u SELECT * FROM t2",
+			expectedTables: []string{"t2"},
+		},
+		{
+			name:           "REVOKE with multiple privileges and grantees in semicolon-less batch",
+			input:          "REVOKE SELECT, INSERT, UPDATE, DELETE ON t FROM u1, u2 CASCADE UPDATE t2 SET x = ? SELECT * FROM t3",
+			expectedTables: []string{"t2", "t3"},
+		},
+		{
+			name:           "Nested WITH inside CTE body excludes inner CTEs and preserves outer comma CTEs",
+			input:          "WITH a AS (WITH b AS (SELECT 1) SELECT * FROM b) SELECT * FROM a",
+			expectedTables: []string{},
+		},
+		{
+			name:           "Nested multi-CTE inside CTE body followed by outer sibling CTE",
+			input:          "WITH a AS (WITH b AS (SELECT * FROM real_t1), c AS (SELECT * FROM b) SELECT * FROM c), d AS (SELECT * FROM a JOIN real_t2 ON a.id = real_t2.id) SELECT * FROM d",
+			expectedTables: []string{"real_t1", "real_t2"},
+		},
+		{
+			name:           "SQL Server WITH (NOLOCK) inside CTE body does not break sibling CTE",
+			input:          "WITH a AS (SELECT * FROM users WITH (NOLOCK)), b AS (SELECT * FROM a) SELECT * FROM b",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "SQL Server legacy space-less table hints keep table names",
+			input:          "SELECT * FROM dbo.Orders(NOLOCK) o JOIN dbo.Customers(NOLOCK) c ON o.cid = c.id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"dbo.Orders", "dbo.Customers"},
+		},
+		{
+			name:           "SQL Server space-less table hints work in comma table lists, INDEX, and FORCESEEK hints",
+			input:          "SELECT * FROM dbo.Orders(NOLOCK) o, dbo.Customers(ROWLOCK, UPDLOCK) AS c, dbo.Items(INDEX(IX_Items)), dbo.Shipments(FORCESEEK(IX_Ship(order_id))) WHERE o.id = c.id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"dbo.Orders", "dbo.Customers", "dbo.Items", "dbo.Shipments"},
+		},
+		{
+			name:           "SQL Server space-less table hint still excludes table-valued functions",
+			input:          "SELECT * FROM dbo.GetOrders(123) o JOIN dbo.Customers(NOLOCK) c ON o.cid = c.id",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSSQLServer)},
+			expectedTables: []string{"dbo.Customers"},
+		},
+		{
+			name:           "PostgreSQL table-valued function with hint-like argument name stays excluded",
+			input:          "SELECT * FROM get_data(snapshot) JOIN users ON true",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSPostgres)},
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "PostgreSQL DELETE USING collects comma-separated tables without breaking JOIN USING",
+			input:          "DELETE FROM users u USING orders o, products p WHERE u.id = o.user_id AND o.id IN (SELECT id FROM items JOIN tags USING (id))",
+			expectedTables: []string{"users", "orders", "products", "items", "tags"},
+		},
+		{
+			name:           "MERGE INTO target USING source collects both tables",
+			input:          "MERGE INTO orders AS target USING incoming_orders AS source ON target.id = source.id WHEN MATCHED THEN UPDATE SET status = source.status",
+			expectedTables: []string{"orders", "incoming_orders"},
+		},
+		{
+			name:           "Foreign key ON UPDATE CASCADE does not collect CASCADE as table",
+			input:          "CREATE TABLE orders (id INT, user_id INT REFERENCES users (id) ON UPDATE CASCADE)",
+			expectedTables: []string{"orders"},
+		},
+		{
+			name:           "Truncated queries with partial clauses do not panic",
+			input:          "WITH RECURSIVE c AS (SELECT EXTRACT(EPOCH FROM ",
+			expectedTables: []string{},
+		},
+		{
+			name:           "Deeply nested parentheses beyond 64 levels do not panic",
+			input:          strings.Repeat("(", 70) + "SELECT * FROM users" + strings.Repeat(")", 70),
+			expectedTables: []string{"users"},
+		},
+	}
+
+	normalizer := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithCollectProcedures(true),
+	)
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, metadata, err := normalizer.Normalize(test.input, test.lexerOpts...)
+			assertNoError(t, err)
+			assertEqual(t, test.expectedTables, metadata.Tables)
+		})
+	}
 }

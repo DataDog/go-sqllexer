@@ -1,10 +1,11 @@
+// Unless explicitly stated otherwise all files in this repository are licensed
+// under the MIT License.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2023-present Datadog, Inc.
+
 package sqllexer
 
-import (
-	"testing"
-
-	"github.com/stretchr/testify/assert"
-)
+import "testing"
 
 func TestObfuscationAndNormalization(t *testing.T) {
 	tests := []struct {
@@ -664,8 +665,8 @@ multiline comment */
 	for _, test := range tests {
 		t.Run("", func(t *testing.T) {
 			got, statementMetadata, err := ObfuscateAndNormalize(test.input, obfuscator, normalizer, test.lexerOpts...)
-			assert.NoError(t, err)
-			assert.Equal(t, test.expected, got)
+			assertNoError(t, err)
+			assertEqual(t, test.expected, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 		})
 	}

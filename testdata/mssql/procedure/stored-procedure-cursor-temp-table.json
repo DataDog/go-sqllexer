@@ -4,8 +4,8 @@
       {
         "expected": "CREATE OR ALTER PROCEDURE ArchiveOldOrders AS BEGIN SET NOCOUNT ON; DECLARE @orderId INT; DECLARE orderCursor CURSOR FOR SELECT id FROM orders WHERE order_date < GETDATE() - ?; OPEN orderCursor; FETCH NEXT FROM orderCursor INTO @orderId; WHILE @@FETCH_STATUS = ? BEGIN INSERT INTO orders_archive (id, status) SELECT id, status FROM orders WHERE id = @orderId; FETCH NEXT FROM orderCursor INTO @orderId; END; CLOSE orderCursor; DEALLOCATE orderCursor; END;",
         "statement_metadata": {
-          "size": 75,
-          "tables": ["orders", "orderCursor", "orders_archive"],
+          "size": 64,
+          "tables": ["orders", "orders_archive"],
           "commands": ["CREATE", "ALTER", "BEGIN", "SELECT", "INSERT"],
           "comments": [],
           "procedures": ["ArchiveOldOrders"]

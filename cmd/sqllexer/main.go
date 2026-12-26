@@ -1,3 +1,8 @@
+// Unless explicitly stated otherwise all files in this repository are licensed
+// under the MIT License.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2023-present Datadog, Inc.
+
 package main
 
 import (
@@ -212,7 +217,7 @@ func readInput(inputFile string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		reader = file
 	}
 
@@ -227,7 +232,7 @@ func readInput(inputFile string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-func writeOutput(result, outputFile string) error {
+func writeOutput(result, outputFile string) (err error) {
 	if outputFile == "" {
 		fmt.Println(result)
 		return nil
@@ -237,7 +242,11 @@ func writeOutput(result, outputFile string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if cerr := file.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
 	_, err = file.WriteString(result)
 	return err
