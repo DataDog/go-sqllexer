@@ -1,3 +1,8 @@
+// Unless explicitly stated otherwise all files in this repository are licensed
+// under the MIT License.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2023-present Datadog, Inc.
+
 package sqllexer
 
 import (
@@ -6,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 )
 
 //go:embed testdata/*
@@ -137,7 +140,7 @@ func TestQueriesPerDBMS(t *testing.T) {
 						}
 
 						// Compare the expected output with the actual output
-						assert.Equal(t, output.Expected, got)
+						assertEqual(t, output.Expected, got)
 
 						// Compare the expected statement metadata with the actual statement metadata
 						if output.StatementMetadata != nil {

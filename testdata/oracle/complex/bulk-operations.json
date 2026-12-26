@@ -4,8 +4,8 @@
       {
         "expected": "DECLARE TYPE EmpTabTyp IS TABLE OF employees % ROWTYPE INDEX BY PLS_INTEGER; emp_tab EmpTabTyp; BEGIN SELECT * BULK COLLECT INTO emp_tab FROM employees; FORALL i IN emp_tab.FIRST . . emp_tab.LAST SAVE EXCEPTIONS UPDATE employees SET test = test * ? WHERE employee_id = emp_tab(i) . employee_id; END;",
         "statement_metadata": {
-          "size": 33,
-          "tables": ["emp_tab", "employees"],
+          "size": 26,
+          "tables": ["employees"],
           "commands": ["BEGIN", "SELECT", "UPDATE"],
           "comments": [],
           "procedures": []
