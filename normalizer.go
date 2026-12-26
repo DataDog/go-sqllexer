@@ -771,12 +771,13 @@ func (n *Normalizer) collectOnly(lexer *Lexer) (statementMetadata *StatementMeta
 
 	meta, statementMetadata := newMetadata()
 	if n.shouldCollectMetadata() {
-		var ctes map[string]bool
-		var inTableList bool
+		metaState := metadataState{dbms: lexer.config.DBMS}
 		var lastValueToken *LastValueToken
 		for {
 			token := lexer.Scan()
-			n.collectMetadata(token, lastValueToken, meta, statementMetadata, &ctes, &inTableList)
+			if token.Type != SPACE && token.Type != EOF {
+				n.collectMetadata(token, lastValueToken, meta, statementMetadata, &metaState)
+			}
 			if token.Type == EOF {
 				break
 			}

@@ -1,12 +1,15 @@
+// Unless explicitly stated otherwise all files in this repository are licensed
+// under the MIT License.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2026-present Datadog, Inc.
+
 package sqllexer
 
 import (
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestNormalizerSkipNormalization(t *testing.T) {
@@ -79,13 +82,13 @@ func TestNormalizerSkipNormalization(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got, statementMetadata, err := normalizer.Normalize(test.input)
-			require.NoError(t, err)
-			assert.Equal(t, test.input, got)
+			requireNoError(t, err)
+			assertEqual(t, test.input, got)
 			assertStatementMetadataEqual(t, &test.statementMetadata, statementMetadata)
 
 			_, normalizedMetadata, err := full.Normalize(test.input)
-			require.NoError(t, err)
-			assert.Equal(t, normalizedMetadata, statementMetadata)
+			requireNoError(t, err)
+			assertEqual(t, normalizedMetadata, statementMetadata)
 		})
 	}
 }
@@ -94,8 +97,8 @@ func TestNormalizerSkipNormalizationWithoutCollecting(t *testing.T) {
 	normalizer := NewNormalizer(WithSkipNormalization(true))
 	input := "SELECT  *  FROM t WHERE id = 1"
 	got, statementMetadata, err := normalizer.Normalize(input)
-	require.NoError(t, err)
-	assert.Equal(t, input, got)
+	requireNoError(t, err)
+	assertEqual(t, input, got)
 	assertStatementMetadataEqual(t, &StatementMetadata{
 		Tables:     []string{},
 		Comments:   []string{},
@@ -111,9 +114,9 @@ func TestObfuscateAndNormalizeIgnoresSkipNormalization(t *testing.T) {
 	normalizer := NewNormalizer(WithCollectTables(true), WithSkipNormalization(true))
 
 	got, statementMetadata, err := ObfuscateAndNormalize("SELECT  *  FROM users WHERE ssn = 123456", obfuscator, normalizer)
-	require.NoError(t, err)
-	assert.Equal(t, "SELECT * FROM users WHERE ssn = ?", got)
-	assert.Equal(t, []string{"users"}, statementMetadata.Tables)
+	requireNoError(t, err)
+	assertEqual(t, "SELECT * FROM users WHERE ssn = ?", got)
+	assertEqual(t, []string{"users"}, statementMetadata.Tables)
 }
 
 // TestSkipNormalizationMatchesNormalizedMetadata checks that every query in the
@@ -122,18 +125,18 @@ func TestSkipNormalizationMatchesNormalizedMetadata(t *testing.T) {
 	for _, dbms := range []DBMSType{DBMSPostgres, DBMSOracle, DBMSSQLServer, DBMSMySQL, DBMSSnowflake} {
 		baseDir := filepath.Join("testdata", string(dbms))
 		queryTypes, err := testdata.ReadDir(baseDir)
-		require.NoError(t, err)
+		requireNoError(t, err)
 
 		for _, qt := range queryTypes {
 			dirPath := filepath.Join(baseDir, qt.Name())
 			files, err := testdata.ReadDir(dirPath)
-			require.NoError(t, err)
+			requireNoError(t, err)
 
 			for _, file := range files {
 				raw, err := testdata.ReadFile(filepath.Join(dirPath, file.Name()))
-				require.NoError(t, err)
+				requireNoError(t, err)
 				var tt testcase
-				require.NoError(t, json.Unmarshal(raw, &tt))
+				requireNoError(t, json.Unmarshal(raw, &tt))
 
 				for _, keepQuotes := range []bool{false, true} {
 					opts := []normalizerOption{
@@ -147,12 +150,20 @@ func TestSkipNormalizationMatchesNormalizedMetadata(t *testing.T) {
 					skip := NewNormalizer(append(opts, WithSkipNormalization(true))...)
 
 					_, want, err := full.Normalize(tt.Input, WithDBMS(dbms))
-					require.NoError(t, err, file.Name())
+					if err != nil {
+						t.Fatalf("%s/%s: %v", dbms, file.Name(), err)
+					}
 					got, have, err := skip.Normalize(tt.Input, WithDBMS(dbms))
-					require.NoError(t, err, file.Name())
+					if err != nil {
+						t.Fatalf("%s/%s: %v", dbms, file.Name(), err)
+					}
 
-					assert.Equal(t, tt.Input, got, "%s/%s", dbms, file.Name())
-					assert.Equal(t, want, have, "%s/%s", dbms, file.Name())
+					if got != tt.Input {
+						t.Errorf("%s/%s: query changed:\nexpected: %q\nactual:   %q", dbms, file.Name(), tt.Input, got)
+					}
+					if !reflect.DeepEqual(want, have) {
+						t.Errorf("%s/%s: metadata differs:\nexpected: %#v\nactual:   %#v", dbms, file.Name(), want, have)
+					}
 				}
 			}
 		}
