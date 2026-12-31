@@ -311,6 +311,11 @@ const (
 	stmtInFetch
 )
 
+type scopedCTE struct {
+	name  string
+	depth int32
+}
+
 type metadataState struct {
 	ctes map[string]struct{} // Lazily initialized only when a query defines more than len(inlineCTEs) CTEs
 
@@ -347,6 +352,8 @@ type metadataState struct {
 	pendingCTEName   string
 	pendingFuncTable string
 	inlineCTEs       [4]string
+	inlineCTEDepths  [4]int32
+	overflowCTEs     []scopedCTE
 	dbms             DBMSType
 }
 
@@ -371,6 +378,7 @@ func (m *metadataState) resetStatement() {
 	m.cteColListDepth = 0
 	m.cteCount = 0
 	clear(m.ctes)
+	m.overflowCTEs = m.overflowCTEs[:0]
 	m.cteBodyDepthTop = 0
 	m.funcHint = funcHintNone
 	m.pendingFuncTable = ""
@@ -470,6 +478,9 @@ func (m *metadataState) closeParen() {
 	}
 	if m.parenDepth > 0 {
 		m.parenDepth--
+		if m.cteCount > 0 {
+			m.popCTEs()
+		}
 	}
 	if m.funcHint == funcHintInParens && m.parenDepth == m.funcHintEndDepth {
 		m.funcHint = funcHintNone
@@ -505,20 +516,39 @@ func (m *metadataState) isCTE(name string) bool {
 }
 
 func (m *metadataState) addCTE(name string) {
-	for i := uint8(0); i < m.cteCount; i++ {
-		if strings.EqualFold(m.inlineCTEs[i], name) {
-			return
-		}
+	// A shadowed name is already excluded until the enclosing scope ends.
+	if m.isCTE(name) {
+		return
 	}
 	if int(m.cteCount) < len(m.inlineCTEs) {
 		m.inlineCTEs[m.cteCount] = name
+		m.inlineCTEDepths[m.cteCount] = m.parenDepth
 		m.cteCount++
 		return
 	}
 	if m.ctes == nil {
 		m.ctes = make(map[string]struct{}, 4)
 	}
-	m.ctes[strings.ToLower(name)] = struct{}{}
+	key := strings.ToLower(name)
+	m.ctes[key] = struct{}{}
+	m.overflowCTEs = append(m.overflowCTEs, scopedCTE{key, m.parenDepth})
+}
+
+// Names belong to the query containing WITH, not the parentheses around
+// each CTE body. Pop them in reverse order without scanning the map.
+func (m *metadataState) popCTEs() {
+	for len(m.overflowCTEs) > 0 {
+		last := len(m.overflowCTEs) - 1
+		cte := m.overflowCTEs[last]
+		if cte.depth <= m.parenDepth {
+			return
+		}
+		delete(m.ctes, cte.name)
+		m.overflowCTEs = m.overflowCTEs[:last]
+	}
+	for m.cteCount > 0 && m.inlineCTEDepths[m.cteCount-1] > m.parenDepth {
+		m.cteCount--
+	}
 }
 
 func (m *metadataState) updateCTE(token *Token, tokenVal string) {
