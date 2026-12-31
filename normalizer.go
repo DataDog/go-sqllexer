@@ -342,6 +342,7 @@ type metadataState struct {
 	dmlTopSeen       bool
 	dmlPercentOK     bool
 	dmlTopDepth      int32
+	dmlPendingDepth  int32
 	pendingDMLTarget string
 	pendingCTEName   string
 	pendingFuncTable string

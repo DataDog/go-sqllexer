@@ -33,6 +33,10 @@ var dmlTargetStoplist = [...]string{
 	"TO", "ON", "OF", "GO", "FOR", "END", "ELSE", "WHEN", "WHERE", "OUTPUT", "OPTION",
 }
 
+var dmlRowsetFunctions = [...]string{
+	"OPENQUERY", "OPENROWSET", "OPENDATASOURCE", "OPENXML", "OPENJSON",
+}
+
 func dmlExcludedPredecessor(last *LastValueToken) bool {
 	if last == nil {
 		return false
@@ -50,19 +54,24 @@ func dmlTargetAllowed(name string, quoted, isFunc bool) bool {
 		return false
 	}
 	if !quoted {
-		if name[0] == '#' {
-			return false
-		}
 		for _, v := range dmlTargetStoplist {
 			if strings.EqualFold(name, v) {
 				return false
 			}
 		}
+		if name[len(name)-1] == '.' {
+			return false
+		}
+	}
+	if name[0] == '#' {
+		return false
 	}
 	if isFunc {
 		seg := name[strings.LastIndexByte(name, '.')+1:]
-		if len(seg) >= 4 && strings.EqualFold(seg[:4], "OPEN") {
-			return false
+		for _, v := range dmlRowsetFunctions {
+			if strings.EqualFold(seg, v) {
+				return false
+			}
 		}
 	}
 	return true
@@ -122,26 +131,27 @@ func (m *metadataState) flushPendingDML(meta *metadataSet, sm *StatementMetadata
 	m.pendingDMLTarget = ""
 }
 
-func isTerminatorForUpdateTarget(token *Token) bool {
-	if token.Type == PUNCTUATION {
-		return token.Value == ";"
-	}
-	return len(token.Value) == 5 && strings.EqualFold(token.Value, "WHERE")
+func isWhereKeyword(token *Token, quoted bool) bool {
+	return !quoted && token.Type != PUNCTUATION && len(token.Value) == 5 && strings.EqualFold(token.Value, "WHERE")
 }
 
 func isTopKeyword(token *Token) bool {
 	return token.Type == KEYWORD && len(token.Value) == 3 && strings.EqualFold(token.Value, "TOP")
 }
+
 func (m *metadataState) dmlStep(token *Token, tokenVal string, quoted bool, meta *metadataSet, sm *StatementMetadata) bool {
 	switch m.dml {
 	case dmlPendingTarget:
-		if len(token.Value) == 4 && token.Type == KEYWORD && strings.EqualFold(token.Value, "FROM") {
+		switch {
+		case token.Type == PUNCTUATION && token.Value == ";",
+			token.Type == PUNCTUATION && token.Value == ")" && m.parenDepth <= m.dmlPendingDepth:
+			m.flushPendingDML(meta, sm)
+		case m.parenDepth != m.dmlPendingDepth:
+		case token.Type == KEYWORD && len(token.Value) == 4 && strings.EqualFold(token.Value, "FROM"):
 			m.pendingDMLTarget = ""
 			m.dml = dmlNone
-		} else if m.dmlCmd == dmlCmdDelete || token.Type == COMMAND || isTerminatorForUpdateTarget(token) {
-			m.commitDMLTable(m.pendingDMLTarget, meta, sm)
-			m.pendingDMLTarget = ""
-			m.dml = dmlNone
+		case token.Type == COMMAND, isWhereKeyword(token, quoted):
+			m.flushPendingDML(meta, sm)
 		}
 	case dmlAwaitTop:
 		if isTopKeyword(token) {
@@ -186,6 +196,7 @@ func (m *metadataState) dmlStep(token *Token, tokenVal string, quoted bool, meta
 			}
 			if m.dmlCmd == dmlCmdDelete || m.dmlCmd == dmlCmdUpdate {
 				m.pendingDMLTarget = tokenVal
+				m.dmlPendingDepth = m.parenDepth
 				m.dml = dmlPendingTarget
 				return false
 			}
