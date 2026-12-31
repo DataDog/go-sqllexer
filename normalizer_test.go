@@ -2133,6 +2133,21 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			expectedTables: []string{"t2", "t3"},
 		},
 		{
+			name:           "Nested CTE does not hide a real table in the outer query",
+			input:          "WITH recent AS (WITH orders AS (SELECT * FROM staging) SELECT * FROM orders) SELECT * FROM recent JOIN orders ON true",
+			expectedTables: []string{"staging", "orders"},
+		},
+		{
+			name:           "Nested CTE expires before the next sibling while outer names remain visible",
+			input:          "WITH a AS (SELECT 1), b AS (WITH a AS (SELECT 2), c AS (SELECT * FROM a) SELECT * FROM c), d AS (SELECT * FROM c) SELECT * FROM a JOIN b ON true JOIN d ON true",
+			expectedTables: []string{"c"},
+		},
+		{
+			name:           "Nested overflow CTE expires while outer overflow name remains visible",
+			input:          "WITH a AS (SELECT 1), b AS (SELECT 2), c AS (SELECT 3), d AS (SELECT 4), e AS (WITH f AS (SELECT 5) SELECT * FROM f) SELECT * FROM e JOIN f ON true",
+			expectedTables: []string{"f"},
+		},
+		{
 			name:           "CTE name does not hide a table in the next statement",
 			input:          "WITH orders AS (SELECT * FROM staging) SELECT * FROM orders; SELECT * FROM orders",
 			expectedTables: []string{"staging", "orders"},
