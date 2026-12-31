@@ -1,0 +1,15 @@
+{
+    "input": "GRANT INSERT, DELETE TO u",
+    "outputs": [
+      {
+        "expected": "GRANT INSERT, DELETE TO u",
+        "statement_metadata": {
+          "size": 17,
+          "tables": [],
+          "commands": ["GRANT","INSERT","DELETE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

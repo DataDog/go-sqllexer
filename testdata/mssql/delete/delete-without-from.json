@@ -1,0 +1,15 @@
+{
+    "input": "DELETE dbo.x WHERE id = 1",
+    "outputs": [
+      {
+        "expected": "DELETE dbo.x WHERE id = ?",
+        "statement_metadata": {
+          "size": 11,
+          "tables": ["dbo.x"],
+          "commands": ["DELETE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

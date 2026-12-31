@@ -1,0 +1,15 @@
+{
+    "input": "DELETE TOP (10) dbo.x WHERE status = 'Pending'",
+    "outputs": [
+      {
+        "expected": "DELETE TOP ( ? ) dbo.x WHERE status = ?",
+        "statement_metadata": {
+          "size": 11,
+          "tables": ["dbo.x"],
+          "commands": ["DELETE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }
