@@ -369,6 +369,8 @@ func (m *metadataState) resetStatement() {
 	m.pendingCTEName = ""
 	m.cteSawAs = false
 	m.cteColListDepth = 0
+	m.cteCount = 0
+	clear(m.ctes)
 	m.cteBodyDepthTop = 0
 	m.funcHint = funcHintNone
 	m.pendingFuncTable = ""
