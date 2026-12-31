@@ -1,0 +1,15 @@
+{
+    "input": "UPDATE TOP (5) dbo.x SET a = 1 WHERE id = 2",
+    "outputs": [
+      {
+        "expected": "UPDATE TOP ( ? ) dbo.x SET a = ? WHERE id = ?",
+        "statement_metadata": {
+          "size": 11,
+          "tables": ["dbo.x"],
+          "commands": ["UPDATE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

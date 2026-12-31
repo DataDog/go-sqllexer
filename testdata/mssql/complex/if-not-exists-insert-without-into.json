@@ -1,0 +1,15 @@
+{
+    "input": "IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE name = 'x') INSERT dbo.audit VALUES (1)",
+    "outputs": [
+      {
+        "expected": "IF NOT EXISTS ( SELECT ? FROM sys.objects WHERE name = ? ) INSERT dbo.audit VALUES ( ? )",
+        "statement_metadata": {
+          "size": 32,
+          "tables": ["sys.objects","dbo.audit"],
+          "commands": ["SELECT","INSERT"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }

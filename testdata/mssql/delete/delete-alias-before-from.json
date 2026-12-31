@@ -1,0 +1,15 @@
+{
+    "input": "DELETE TOP (5) o FROM dbo.orders o WHERE o.status = 'Pending'",
+    "outputs": [
+      {
+        "expected": "DELETE TOP ( ? ) o FROM dbo.orders o WHERE o.status = ?",
+        "statement_metadata": {
+          "size": 16,
+          "tables": ["dbo.orders"],
+          "commands": ["DELETE"],
+          "comments": [],
+          "procedures": []
+        }
+      }
+    ]
+  }
