@@ -204,11 +204,11 @@ multiline comment */
 					`,
 			expected: "WITH cte AS ( SELECT id, name, age FROM person WHERE age > ? ) UPDATE person SET age = ? WHERE id IN ( SELECT id FROM cte ); INSERT INTO person ( name, age ) SELECT name, ? FROM cte WHERE age <= ?",
 			statementMetadata: StatementMetadata{
-				Tables:     []string{"person"},
+				Tables:     []string{"person", "cte"},
 				Comments:   []string{},
 				Commands:   []string{"SELECT", "UPDATE", "INSERT"},
 				Procedures: []string{},
-				Size:       24,
+				Size:       27,
 			},
 		},
 		{
@@ -2131,6 +2131,16 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			name:           "REVOKE with multiple privileges and grantees in semicolon-less batch",
 			input:          "REVOKE SELECT, INSERT, UPDATE, DELETE ON t FROM u1, u2 CASCADE UPDATE t2 SET x = ? SELECT * FROM t3",
 			expectedTables: []string{"t2", "t3"},
+		},
+		{
+			name:           "CTE name does not hide a table in the next statement",
+			input:          "WITH orders AS (SELECT * FROM staging) SELECT * FROM orders; SELECT * FROM orders",
+			expectedTables: []string{"staging", "orders"},
+		},
+		{
+			name:           "Overflow CTE names do not leak into a new WITH statement",
+			input:          "WITH a AS (SELECT 1), b AS (SELECT 2), c AS (SELECT 3), d AS (SELECT 4), orders AS (SELECT 5) SELECT * FROM orders; WITH recent AS (SELECT * FROM orders) SELECT * FROM recent",
+			expectedTables: []string{"orders"},
 		},
 		{
 			name:           "Nested WITH inside CTE body excludes inner CTEs and preserves outer comma CTEs",
