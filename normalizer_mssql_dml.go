@@ -30,7 +30,7 @@ var dmlExcludedPredecessors = [...]string{
 }
 
 var dmlTargetStoplist = [...]string{
-	"TO", "ON", "OF", "GO", "FOR", "END", "ELSE", "WHEN", "WHERE", "OUTPUT", "OPTION", "RANGE",
+	"TO", "ON", "OF", "GO", "FOR", "END", "ELSE", "WHEN", "WHERE", "OUTPUT", "OPTION", "RANGE", "BULK",
 }
 
 var dmlRowsetFunctions = [...]string{
@@ -161,8 +161,13 @@ func (m *metadataState) dmlStep(token *Token, last *LastValueToken, tokenVal str
 			}
 			m.pendingDMLTarget = ""
 			m.dml = dmlNone
-		case token.Type == COMMAND, isWhereKeyword(token, quoted), isStatementBreak(token, quoted):
+		case token.Type == COMMAND, isWhereKeyword(token, quoted):
 			m.flushPendingDML(meta, sm)
+		case isStatementBreak(token, quoted):
+			m.flushPendingDML(meta, sm)
+			if len(token.Value) == 5 && isFetchPredecessor(last) {
+				m.stmtFlags = stmtInFetch
+			}
 		}
 	case dmlAwaitTop:
 		if isTopKeyword(token) {

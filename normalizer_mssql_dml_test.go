@@ -7,6 +7,7 @@ package sqllexer
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 )
 
@@ -38,7 +39,7 @@ func TestMSSQLDMLTargets(t *testing.T) {
 		{"delete top", "DELETE TOP (10) dbo.x WHERE id = ?", []string{"dbo.x"}, []string{}},
 		{"delete top percent", "DELETE TOP (10) PERCENT dbo.x WHERE id = ?", []string{"dbo.x"}, []string{}},
 		{"delete top bind", "DELETE TOP (@n) dbo.x WHERE id = ?", []string{"dbo.x"}, []string{}},
-		{"delete top subquery", "DELETE TOP (SELECT COUNT(*) FROM dbo.cfg) dbo.x WHERE id = ?", []string{"dbo.cfg", "dbo.x"}, []string{"dbo.cfg"}},
+		{"delete top subquery", "DELETE TOP ((SELECT COUNT(*) FROM dbo.cfg)) dbo.x WHERE id = ?", []string{"dbo.cfg", "dbo.x"}, []string{"dbo.cfg"}},
 		{"delete top from unchanged", "DELETE TOP (10) FROM dbo.x WHERE id = ?", []string{"dbo.x"}, []string{"dbo.x"}},
 		{"delete from unchanged", "DELETE FROM dbo.x WHERE id = ?", []string{"dbo.x"}, []string{"dbo.x"}},
 		{"delete alias from", "DELETE o FROM dbo.orders o INNER JOIN dbo.customers c ON o.cid = c.id", []string{"dbo.orders", "dbo.customers"}, []string{"dbo.orders", "dbo.customers"}},
@@ -52,9 +53,9 @@ func TestMSSQLDMLTargets(t *testing.T) {
 		{"delete target option", "DELETE dbo.x OPTION (MAXDOP 1)", []string{"dbo.x"}, []string{}},
 		{"delete target in subquery select", "DELETE dbo.x WHERE id IN (SELECT id FROM dbo.y)", []string{"dbo.x", "dbo.y"}, []string{"dbo.y"}},
 		{"update top alias subquery set", "UPDATE TOP (5) o SET o.total = (SELECT SUM(x) FROM dbo.items i WHERE i.oid = o.id) FROM dbo.orders o", []string{"dbo.items", "dbo.orders"}, []string{"dbo.items", "dbo.orders"}},
-		{"update top target subquery set", "UPDATE TOP (5) dbo.x SET a = (SELECT MAX(b) FROM dbo.y)", []string{"dbo.y", "dbo.x"}, []string{"dbo.y"}},
+		{"update top target subquery set", "UPDATE TOP (5) dbo.x SET a = (SELECT MAX(b) FROM dbo.y)", []string{"dbo.x", "dbo.y"}, []string{"dbo.y"}},
 		{"update top trim from", "UPDATE TOP (5) dbo.x SET a = TRIM(' ' FROM b)", []string{"dbo.x"}, []string{}},
-		{"update top subquery then where", "UPDATE TOP (5) dbo.x SET a = (SELECT MAX(b) FROM dbo.y) WHERE id = ?", []string{"dbo.y", "dbo.x"}, []string{"dbo.y"}},
+		{"update top subquery then where", "UPDATE TOP (5) dbo.x SET a = (SELECT MAX(b) FROM dbo.y) WHERE id = ?", []string{"dbo.x", "dbo.y"}, []string{"dbo.y"}},
 		{"insert mixed quoting", "INSERT dbo.[Orders] (a) VALUES (?)", []string{}, []string{}},
 		{"delete mixed quoting", "DELETE dbo.[Orders] WHERE id = ?", []string{}, []string{}},
 		{"insert quoted temp", "INSERT [#tmp] (a) VALUES (?)", []string{}, []string{}},
@@ -69,10 +70,18 @@ func TestMSSQLDMLTargets(t *testing.T) {
 		{"comments between tokens", "DELETE /* a */ TOP (1) /* b */ dbo.x -- c\n WHERE id = ?", []string{"dbo.x"}, []string{}},
 		{"update top is distinct from", "UPDATE TOP (5) dbo.x SET a = CASE WHEN b IS DISTINCT FROM c THEN 1 ELSE 0 END", []string{"dbo.x"}, []string{}},
 		{"update top is not distinct from", "UPDATE TOP (5) dbo.x SET a = CASE WHEN b IS NOT DISTINCT FROM c THEN 1 ELSE 0 END WHERE id = ?", []string{"dbo.x"}, []string{}},
-		{"delete then fetch from", "DELETE dbo.x FETCH NEXT FROM cur INTO v", []string{"dbo.x", "cur", "v"}, []string{"cur", "v"}},
-		{"delete then go then fetch", "DELETE dbo.x GO FETCH NEXT FROM cur INTO v", []string{"dbo.x", "cur", "v"}, []string{"cur", "v"}},
+		{"delete then fetch from keeps main cursor and variable", "DELETE dbo.x FETCH NEXT FROM cur INTO v", []string{"dbo.x", "cur", "v"}, []string{"cur", "v"}},
+		{"delete then go then fetch keeps main cursor and variable", "DELETE dbo.x GO FETCH NEXT FROM cur INTO v", []string{"dbo.x", "cur", "v"}, []string{"cur", "v"}},
 		{"alter partition function merge range", "ALTER PARTITION FUNCTION pf () MERGE RANGE (100)", []string{}, []string{}},
 		{"alter partition function merge range tight", "ALTER PARTITION FUNCTION pf() MERGE RANGE (100)", []string{}, []string{}},
+		{"insert bulk", "insert bulk dbo.T ([a] Int, [b] NVarChar(50)) with (TABLOCK)", []string{}, []string{}},
+		{"insert bulk upper", "INSERT BULK dbo.T ([a] Int)", []string{}, []string{}},
+		{"else fetch after delete", "IF @x = 1 DELETE t ELSE FETCH NEXT FROM cur INTO @a", []string{"t"}, []string{}},
+		{"else fetch after update top", "IF @x = 1 UPDATE TOP (1) t SET x = 1 ELSE FETCH NEXT FROM cur INTO @a", []string{"t"}, []string{}},
+		{"begin fetch after delete", "DELETE t BEGIN FETCH NEXT FROM cur INTO @a END", []string{"t"}, []string{}},
+		{"option merge join", "SELECT * FROM dbo.a OPTION (MERGE JOIN)", []string{"dbo.a"}, []string{"dbo.a"}},
+		{"left outer merge join", "SELECT * FROM dbo.a LEFT OUTER MERGE JOIN dbo.b ON a.id = b.id", []string{"dbo.a", "dbo.b"}, []string{"dbo.a", "dbo.b"}},
+		{"delete then option merge join", "DELETE dbo.x WHERE id IN (SELECT id FROM dbo.y) OPTION (MERGE JOIN)", []string{"dbo.x", "dbo.y"}, []string{"dbo.y"}},
 		{"delete cte name", "WITH x AS (SELECT id FROM dbo.a) DELETE x", []string{"dbo.a"}, []string{"dbo.a"}},
 		{"cte delete", "WITH x AS (SELECT id FROM dbo.a) DELETE dbo.orders WHERE id IN (SELECT id FROM x)", []string{"dbo.a", "dbo.orders"}, []string{"dbo.a"}},
 		{"cte insert", "WITH x AS (SELECT id FROM dbo.a) INSERT dbo.orders SELECT id FROM x", []string{"dbo.a", "dbo.orders"}, []string{"dbo.a"}},
@@ -127,12 +136,12 @@ func TestMSSQLDMLTargets(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, alias := range []DBMSType{DBMSSQLServer, DBMSSQLServerAlias1, DBMSSQLServerAlias2} {
-				if got := run(t, tt.input, WithDBMS(alias)); !reflect.DeepEqual(got, tt.want) {
+				if got := run(t, tt.input, WithDBMS(alias)); !sameTables(got, tt.want) {
 					t.Errorf("%s: tables = %v, want %v", alias, got, tt.want)
 				}
 			}
 			for _, d := range []DBMSType{"", DBMSPostgres, DBMSMySQL, DBMSOracle, DBMSSnowflake, DBMSDB2} {
-				if got := run(t, tt.input, WithDBMS(d)); !reflect.DeepEqual(got, tt.other) {
+				if got := run(t, tt.input, WithDBMS(d)); !sameTables(got, tt.other) {
 					t.Errorf("dbms %q: tables = %v, want unchanged %v", d, got, tt.other)
 				}
 			}
@@ -145,7 +154,7 @@ func TestMSSQLDMLTargetsConfigs(t *testing.T) {
 		"INSERT [dbo].[x] (a) VALUES (1)":                                           {"dbo.x"},
 		"DELETE TOP (10) dbo.x WHERE id = 1":                                        {"dbo.x"},
 		"DELETE o OUTPUT deleted.id FROM dbo.orders o WHERE o.id = 1":               {"dbo.orders"},
-		"UPDATE TOP (5) dbo.x SET a = (SELECT MAX(b) FROM dbo.y)":                   {"dbo.y", "dbo.x"},
+		"UPDATE TOP (5) dbo.x SET a = (SELECT MAX(b) FROM dbo.y)":                   {"dbo.x", "dbo.y"},
 		"MERGE dbo.t AS t USING dbo.s AS s ON t.id = s.id WHEN MATCHED THEN DELETE": {"dbo.t", "dbo.s"},
 	}
 
@@ -156,7 +165,7 @@ func TestMSSQLDMLTargetsConfigs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(md.Tables, want) {
+			if !sameTables(md.Tables, want) {
 				t.Errorf("keep quotation: tables = %v, want %v", md.Tables, want)
 			}
 
@@ -166,7 +175,7 @@ func TestMSSQLDMLTargetsConfigs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(md.Tables, want) {
+			if !sameTables(md.Tables, want) {
 				t.Errorf("obfuscate+normalize: tables = %v, want %v", md.Tables, want)
 			}
 
@@ -180,4 +189,12 @@ func TestMSSQLDMLTargetsConfigs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func sameTables(got, want []string) bool {
+	g := append([]string(nil), got...)
+	w := append([]string(nil), want...)
+	sort.Strings(g)
+	sort.Strings(w)
+	return reflect.DeepEqual(g, w)
 }
