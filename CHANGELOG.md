@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.2.8
+
+### Bug Fixes
+
+- **Stop reporting columns, variables, and CTE names as tables** ([#155](https://github.com/DataDog/go-sqllexer/pull/155))
+  `StatementMetadata.Tables` no longer collects comma-separated columns, variables, or output fields (a regression since v0.2.1), CTE names, or the operands of `EXTRACT`/`TRIM`/`SUBSTRING`/`OVERLAY(... FROM ...)`, `IS [NOT] DISTINCT FROM`, `REVOKE ... FROM`, and cursor `FETCH ... FROM`. It now also finds `MERGE ... USING` and PostgreSQL `DELETE ... USING` sources and SQL Server tables written with legacy hints such as `dbo.Orders(NOLOCK)`. Table lists change for affected queries.
+
+### Enhancements
+
+- **Find SQL Server tables in comma-separated `FROM` lists** ([#159](https://github.com/DataDog/go-sqllexer/pull/159))
+  With the SQL Server dialect, a `FROM` list now continues after an alias, `WITH (hints)`, a `JOIN ... ON` condition, a table-valued function, or a derived table, so `FROM sys.objects o WITH (NOLOCK), dbo.orders` reports both tables. The list ends at `WHERE`, `GROUP BY`, `ORDER BY`, `OPTION`, `FOR`, set operators, and the next statement. Other dialects are unchanged.
+
+- **Find SQL Server `INSERT`, `DELETE`, and `MERGE` targets without `INTO` or `FROM`** ([#158](https://github.com/DataDog/go-sqllexer/pull/158))
+  With the SQL Server dialect, `INSERT dbo.x ...`, `DELETE dbo.x ...`, and `MERGE dbo.t AS t USING ...` now report their target, and `TOP (n) [PERCENT]` is skipped for `INSERT`, `DELETE`, `UPDATE`, and `MERGE`. Aliases in `DELETE o FROM ...` and `UPDATE TOP (n) o SET ... FROM ...` are not reported as tables. Other dialects are unchanged.
+
+### Maintenance
+
+- Add a GitHub Release workflow driven by this changelog ([#154](https://github.com/DataDog/go-sqllexer/pull/154)).
+- Replace testify with standard-library test helpers ([#153](https://github.com/DataDog/go-sqllexer/pull/153)).
+- Add golangci-lint configuration with license header enforcement and MIT headers on Go sources ([#150](https://github.com/DataDog/go-sqllexer/pull/150), [#149](https://github.com/DataDog/go-sqllexer/pull/149)).
+- Add `LICENSE-3rdparty.csv` and fix README examples ([#147](https://github.com/DataDog/go-sqllexer/pull/147)).
+- Add Dependabot for GitHub Actions and Go modules ([#148](https://github.com/DataDog/go-sqllexer/pull/148)).
+- Update GitHub Actions workflows and the Go test matrix ([#146](https://github.com/DataDog/go-sqllexer/pull/146)).
+
 ## v0.2.7
 
 ### Bug Fixes
