@@ -7,6 +7,7 @@ package sqllexer
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -47,7 +48,8 @@ const (
 type Token struct {
 	Type               TokenType
 	Value              string
-	isTableIndicator   bool // true if the token is a table indicator
+	isTableIndicator   bool  // true if the token is a table indicator
+	commandIdx         uint8 // 1-based index into commands slice; valid only when Type == COMMAND
 	hasDigits          bool
 	hasQuotes          bool           // private - only used by trimQuotes
 	isSimpleIdentifier bool           // true if quoted ident started with a letter and only used alphanumerics afterwards
@@ -76,10 +78,37 @@ type LexerConfig struct {
 
 type lexerOption func(*LexerConfig)
 
+var (
+	optDBMSNone      = func(c *LexerConfig) { c.DBMS = "" }
+	optDBMSSQLServer = func(c *LexerConfig) { c.DBMS = DBMSSQLServer }
+	optDBMSPostgres  = func(c *LexerConfig) { c.DBMS = DBMSPostgres }
+	optDBMSMySQL     = func(c *LexerConfig) { c.DBMS = DBMSMySQL }
+	optDBMSOracle    = func(c *LexerConfig) { c.DBMS = DBMSOracle }
+	optDBMSDB2       = func(c *LexerConfig) { c.DBMS = DBMSDB2 }
+	optDBMSSnowflake = func(c *LexerConfig) { c.DBMS = DBMSSnowflake }
+)
+
 func WithDBMS(dbms DBMSType) lexerOption {
 	dbms = getDBMSFromAlias(dbms)
-	return func(c *LexerConfig) {
-		c.DBMS = dbms
+	switch dbms {
+	case "":
+		return optDBMSNone
+	case DBMSSQLServer:
+		return optDBMSSQLServer
+	case DBMSPostgres:
+		return optDBMSPostgres
+	case DBMSMySQL:
+		return optDBMSMySQL
+	case DBMSOracle:
+		return optDBMSOracle
+	case DBMSDB2:
+		return optDBMSDB2
+	case DBMSSnowflake:
+		return optDBMSSnowflake
+	default:
+		return func(c *LexerConfig) {
+			c.DBMS = dbms
+		}
 	}
 }
 
@@ -88,29 +117,48 @@ type Lexer struct {
 	src                string // the input src string
 	cursor             int    // the current position of the cursor
 	start              int    // the start position of the current token
-	config             *LexerConfig
-	token              *Token
+	config             LexerConfig
 	hasQuotes          bool // true if any quotes in token
 	hasDigits          bool // true if the token has digits
 	isTableIndicator   bool // true if the token is a table indicator
 	isSimpleIdentifier bool // true if current quoted ident started with a letter and only used alphanumerics afterwards
+	token              Token
 }
 
 func New(input string, opts ...lexerOption) *Lexer {
 	lexer := &Lexer{
-		src:    input,
-		config: &LexerConfig{},
-		token:  &Token{},
+		src: input,
 	}
 	for _, opt := range opts {
-		opt(lexer.config)
+		opt(&lexer.config)
 	}
 	return lexer
 }
 
+// initLexer initializes a stack-allocated Lexer in place without heap-allocating
+// the Lexer when opts is empty.
+func initLexer(l *Lexer, src string, opts []lexerOption) {
+	l.src = src
+	if len(opts) > 0 {
+		var cfg LexerConfig
+		for _, opt := range opts {
+			opt(&cfg)
+		}
+		l.config = cfg
+	}
+}
+
 // Scan scans the next token and returns it.
 func (s *Lexer) Scan() *Token {
-	ch := s.peek()
+	if s.cursor >= len(s.src) {
+		return s.emit(EOF)
+	}
+	var ch rune
+	if b := s.src[s.cursor]; b < utf8.RuneSelf {
+		ch = rune(b)
+	} else {
+		ch = s.decodeAt(s.cursor)
+	}
 	switch {
 	case isSpace(ch):
 		return s.scanWhitespace()
@@ -124,9 +172,9 @@ func (s *Lexer) Scan() *Token {
 		return s.scanDoubleQuotedIdentifier('"')
 	case isSingleQuote(ch):
 		return s.scanStringWithDelimiter('\'')
-	case isSingleLineComment(ch, s.lookAhead(1)):
+	case ch == '-' && s.lookAhead(1) == '-':
 		return s.scanSingleLineComment(ch)
-	case isMultiLineComment(ch, s.lookAhead(1)):
+	case ch == '/' && s.lookAhead(1) == '*':
 		return s.scanMultiLineComment()
 	case isLeadingSign(ch):
 		// if the leading sign is followed by a digit, then it's a number
@@ -202,20 +250,21 @@ func (s *Lexer) Scan() *Token {
 	}
 }
 
-// lookAhead returns the rune n positions ahead of the cursor.
-func (s *Lexer) lookAhead(n int) rune {
-	pos := s.cursor + n
-	if pos >= len(s.src) || pos < 0 {
-		return 0
-	}
-	// Fast path for ASCII
-	b := s.src[pos]
-	if b < utf8.RuneSelf {
-		return rune(b)
-	}
-	// Slow path for non-ASCII
+//go:noinline
+func (s *Lexer) decodeAt(pos int) rune {
 	r, _ := utf8.DecodeRuneInString(s.src[pos:])
 	return r
+}
+
+// lookAhead returns the rune n positions ahead of the cursor.
+func (s *Lexer) lookAhead(n int) rune {
+	if pos := s.cursor + n; uint(pos) < uint(len(s.src)) {
+		if b := s.src[pos]; b < utf8.RuneSelf {
+			return rune(b)
+		}
+		return s.decodeAt(pos)
+	}
+	return 0
 }
 
 // peek returns the rune at the cursor position.
@@ -225,39 +274,31 @@ func (s *Lexer) peek() rune {
 
 // nextBy advances the cursor by n positions and returns the rune at the cursor position.
 func (s *Lexer) nextBy(n int) rune {
-	// advance the cursor by n and return the rune at the cursor position
-	if s.cursor+n > len(s.src) {
+	if pos := s.cursor + n; uint(pos) < uint(len(s.src)) {
+		if b := s.src[pos]; b < utf8.RuneSelf {
+			s.cursor = pos
+			return rune(b)
+		}
+	}
+	return s.nextBySlow(s.cursor + n)
+}
+
+//go:noinline
+func (s *Lexer) nextBySlow(pos int) rune {
+	if pos > len(s.src) || pos < 0 {
 		return 0
 	}
-	s.cursor += n
-	if s.cursor >= len(s.src) {
+	s.cursor = pos
+	if pos >= len(s.src) {
 		return 0
 	}
-	// Fast path for ASCII
-	b := s.src[s.cursor]
-	if b < utf8.RuneSelf {
-		return rune(b)
-	}
-	// Slow path for non-ASCII
-	r, _ := utf8.DecodeRuneInString(s.src[s.cursor:])
+	r, _ := utf8.DecodeRuneInString(s.src[pos:])
 	return r
 }
 
 // next advances the cursor by 1 position and returns the rune at the cursor position.
 func (s *Lexer) next() rune {
 	return s.nextBy(1)
-}
-
-func (s *Lexer) matchAt(match []rune) bool {
-	if s.cursor+len(match) > len(s.src) {
-		return false
-	}
-	for i, ch := range match {
-		if s.src[s.cursor+i] != byte(ch) {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Lexer) scanNumberWithLeadingSign() *Token {
@@ -358,32 +399,45 @@ func (s *Lexer) scanStringWithDelimiter(delimiter rune) *Token {
 	escaped := false
 	escapedQuote := false
 	backslashEscapes := s.stringBackslashEscapes()
+	delim := byte(delimiter)
+	src := s.src
+	pos := s.cursor + 1 // consume opening quote (ASCII)
 
-	ch := s.next() // consume opening quote
-
-	for ; !isEOF(ch); ch = s.next() {
+	for pos < len(src) {
+		b := src[pos]
+		if b == 0 {
+			s.cursor = pos
+			if escapedQuote {
+				return s.emit(STRING)
+			}
+			return s.emit(INCOMPLETE_STRING)
+		}
 		if escaped {
 			escaped = false
-			escapedQuote = ch == delimiter
+			escapedQuote = b == delim
+			pos++
 			continue
 		}
 
-		if backslashEscapes && ch == '\\' {
+		if backslashEscapes && b == '\\' {
 			escaped = true
+			pos++
 			continue
 		}
 
-		if ch == delimiter {
+		if b == delim {
 			// '' (and "" for MySQL string literals) is one escaped quote in
 			// standard SQL, including dialects that also accept \'.
-			if s.lookAhead(1) == delimiter {
-				s.next()
+			if pos+1 < len(src) && src[pos+1] == delim {
+				pos += 2
 				continue
 			}
-			s.next() // consume the closing quote
+			s.cursor = pos + 1 // consume the closing quote
 			return s.emit(STRING)
 		}
+		pos++
 	}
+	s.cursor = len(src)
 	// Special case: if we ended with an escaped quote (e.g. ESCAPE '\')
 	if escapedQuote {
 		return s.emit(STRING)
@@ -498,47 +552,55 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 		return s.emit(IDENT)
 	}
 
-	// ASCII characters - try keyword matching
-	for isAsciiLetter(ch) || ch == '_' {
-		// Convert to uppercase for case-insensitive matching
-		upperCh := ch
-		if ch >= 'a' && ch <= 'z' {
-			upperCh -= 32
-		}
-
-		// Get array index for this character
-		idx := trieIndex(upperCh)
-		if idx < 0 {
-			// Invalid character for trie, break out
-			node = keywordRoot
-			ch = s.next()
+	// ASCII characters - try keyword matching directly over src bytes
+	src := s.src
+	cur := s.cursor
+	for cur < len(src) {
+		b := src[cur]
+		if b >= utf8.RuneSelf {
 			break
 		}
-
+		idx := asciiTrieIndex[b]
+		if idx < 0 {
+			break
+		}
 		// Try to follow trie path using direct array access
 		if next := node.children[idx]; next != nil {
 			node = next
-			pos = s.cursor
-			ch = s.next()
+			pos = cur
+			cur++
 		} else {
 			// No more matches possible in trie
 			// Reset node for next potential keyword
 			// and continue scanning identifier
 			node = keywordRoot
-			ch = s.next()
+			cur++
 			break
 		}
 	}
+	s.cursor = cur
 
 	// If we found a complete keyword and next char is whitespace
-	if node.isEnd && (isPunctuation(ch) || isSpace(ch) || isMultiLineComment(ch, s.lookAhead(1)) || isEOF(ch)) {
-		s.cursor = pos + 1 // Include the last matched character
-		s.isTableIndicator = node.isTableIndicator
-		return s.emit(node.tokenType)
+	if node.isEnd {
+		var nextCh rune
+		if cur < len(src) {
+			if b := src[cur]; b < utf8.RuneSelf {
+				nextCh = rune(b)
+			} else {
+				nextCh = s.decodeAt(cur)
+			}
+		}
+		if isPunctuation(nextCh) || isSpace(nextCh) || (nextCh == '/' && s.lookAhead(1) == '*') || isEOF(nextCh) {
+			s.cursor = pos + 1 // Include the last matched character
+			s.isTableIndicator = node.isTableIndicator
+			tok := s.emit(node.tokenType)
+			tok.commandIdx = node.commandIdx
+			return tok
+		}
 	}
 
 	// Continue scanning identifier if no keyword match
-	ch = s.scanIdentifierRest(ch)
+	ch = s.scanIdentifierRest(0)
 
 	if s.start == s.cursor {
 		return s.scanUnknown()
@@ -560,21 +622,47 @@ func (s *Lexer) scanIdentifier(ch rune) *Token {
 // the cursor, and returns the first rune that is not part of the identifier.
 // Outside MySQL, a double quote right after a dot opens a quoted component,
 // e.g. schema."table-name", which may contain any character.
-func (s *Lexer) scanIdentifierRest(ch rune) rune {
-	for {
-		for isUnquotedIdentifier(ch) {
-			s.hasDigits = s.hasDigits || isDigit(ch)
-			ch = s.nextBy(utf8.RuneLen(ch))
+func (s *Lexer) scanIdentifierRest(_ rune) rune {
+	src := s.src
+	pos := s.cursor
+	hasDigits := s.hasDigits
+	for pos < len(src) {
+		b := src[pos]
+		if b < utf8.RuneSelf {
+			if asciiUnquotedIdent[b] {
+				if b >= '0' && b <= '9' {
+					hasDigits = true
+				}
+				pos++
+				continue
+			}
+			if b == '"' {
+				s.cursor = pos
+				s.hasDigits = hasDigits
+				if pos > 0 && src[pos-1] == '.' && s.config.DBMS != DBMSMySQL && s.skipQuotedIdentifierPart() {
+					pos = s.cursor
+					hasDigits = s.hasDigits
+					continue
+				}
+				pos++
+				continue
+			}
+			s.cursor = pos
+			s.hasDigits = hasDigits
+			return rune(b)
 		}
-		if ch != '"' {
-			return ch
+		r, size := utf8.DecodeRuneInString(src[pos:])
+		if unicode.IsLetter(r) {
+			pos += size
+			continue
 		}
-		if s.cursor > 0 && s.src[s.cursor-1] == '.' && s.config.DBMS != DBMSMySQL && s.skipQuotedIdentifierPart() {
-			ch = s.peek()
-		} else {
-			ch = s.next()
-		}
+		s.cursor = pos
+		s.hasDigits = hasDigits
+		return r
 	}
+	s.cursor = pos
+	s.hasDigits = hasDigits
+	return 0
 }
 
 // skipQuotedIdentifierPart advances past the "..." part that starts at the
@@ -594,11 +682,22 @@ func (s *Lexer) skipQuotedIdentifierPart() bool {
 }
 
 func (s *Lexer) scanDoubleQuotedIdentifier(delimiter rune) *Token {
-	return s.scanDoubleQuotedIdentifierComponent(delimiter, true)
+	if !s.scanDoubleQuotedIdentifierBody(delimiter) {
+		return s.emit(ERROR)
+	}
+	if s.config.DBMS == DBMSMySQL {
+		return s.checkForSpacesInIdentifier(QUOTED_IDENT)
+	}
+	if ch := s.peek(); ch == '.' {
+		// continue through unquoted components, e.g. "schema".table
+		s.isSimpleIdentifier = false
+		s.scanIdentifierRest(ch)
+	}
+	return s.emit(QUOTED_IDENT)
 }
 
-func (s *Lexer) scanDoubleQuotedIdentifierComponent(delimiter rune, joinQualified bool) *Token {
-	closingDelimiter := delimiter
+func (s *Lexer) scanDoubleQuotedIdentifierBody(delimiter rune) bool {
+	closingDelimiter := byte(delimiter)
 	if delimiter == '[' {
 		closingDelimiter = ']'
 	}
@@ -607,56 +706,69 @@ func (s *Lexer) scanDoubleQuotedIdentifierComponent(delimiter rune, joinQualifie
 	s.hasQuotes = true
 	s.isSimpleIdentifier = true
 	firstRune := true
-	ch := s.next() // consume the opening quote
-	specialCase := []rune{closingDelimiter, '.', delimiter}
-	for {
+	src := s.src
+	pos := s.cursor + 1 // consume the opening quote (ASCII)
+	for pos < len(src) {
+		b := src[pos]
 		// encountered the closing quote
 		// BUT if it's followed by .", then we should keep going
 		// e.g. postgres "foo"."bar"
 		// e.g. sqlserver [foo].[bar]
-		if ch == closingDelimiter {
-			if s.matchAt(specialCase) {
+		if b == closingDelimiter {
+			if pos+2 < len(src) && src[pos+1] == '.' && src[pos+2] == byte(delimiter) {
 				s.isSimpleIdentifier = false
-				ch = s.nextBy(3) // consume the "."
+				pos += 3 // consume the "."
 				continue
 			}
 			if firstRune {
 				s.isSimpleIdentifier = false
 			}
-			break
+			s.cursor = pos + 1 // consume the closing quote (ASCII)
+			return true
 		}
-		if isEOF(ch) {
+		if b == 0 {
+			s.cursor = pos
 			s.hasQuotes = false // if we hit EOF, we clear the quotes
 			s.isSimpleIdentifier = false
-			return s.emit(ERROR)
+			return false
 		}
-		s.hasDigits = s.hasDigits || isDigit(ch)
-		if s.isSimpleIdentifier {
-			if firstRune {
-				if !isLetter(ch) {
+		if b < utf8.RuneSelf {
+			if b >= '0' && b <= '9' {
+				s.hasDigits = true
+			}
+			if s.isSimpleIdentifier {
+				if firstRune {
+					if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_') {
+						s.isSimpleIdentifier = false
+					}
+					firstRune = false
+				} else if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') {
 					s.isSimpleIdentifier = false
 				}
-				firstRune = false
-			} else if !isAlphaNumeric(ch) {
-				s.isSimpleIdentifier = false
 			}
+			pos++
+			continue
 		}
 		// Advance by actual decoded rune size.
 		// This handles truncated UTF-8 sequences correctly.
-		_, size := utf8.DecodeRuneInString(s.src[s.cursor:])
-		ch = s.nextBy(size)
+		r, size := utf8.DecodeRuneInString(src[pos:])
+		if s.isSimpleIdentifier {
+			if firstRune {
+				if !isLetter(r) {
+					s.isSimpleIdentifier = false
+				}
+				firstRune = false
+			} else if !isAlphaNumeric(r) {
+				s.isSimpleIdentifier = false
+			}
+		}
+		pos += size
 	}
 
-	ch = s.next() // consume the closing quote (ASCII)
-	if joinQualified && s.config.DBMS == DBMSMySQL {
-		return s.checkForSpacesInIdentifier(QUOTED_IDENT)
-	}
-	if joinQualified && ch == '.' {
-		// continue through unquoted components, e.g. "schema".table
-		s.isSimpleIdentifier = false
-		s.scanIdentifierRest(ch)
-	}
-	return s.emit(QUOTED_IDENT)
+	s.cursor = len(src)
+	s.hasQuotes = false // if we hit EOF, we clear the quotes
+	s.isSimpleIdentifier = false
+	return false
 }
 
 // scanMySQLQualifiedIdentifierComponent scans an unquoted identifier after a
@@ -734,7 +846,11 @@ func (s *Lexer) checkForSpacesInIdentifier(tokenType TokenType) *Token {
 		}
 
 		if ch == '`' {
-			token = s.scanDoubleQuotedIdentifierComponent('`', false) // sadscan:disable np.hashicorp.1 -- lexer token, not a Vault token
+			if s.scanDoubleQuotedIdentifierBody('`') {
+				token = s.emit(QUOTED_IDENT) // sadscan:disable np.hashicorp.1 -- lexer token, not a Vault token
+			} else {
+				token = s.emit(ERROR) // sadscan:disable np.hashicorp.1 -- lexer token, not a Vault token
+			}
 		} else {
 			token = s.scanMySQLQualifiedIdentifierComponent(ch) // sadscan:disable np.hashicorp.1 -- lexer token, not a Vault token
 		}
@@ -809,10 +925,16 @@ func compactMySQLQualifiedIdentifier(value string) string {
 func (s *Lexer) scanWhitespace() *Token {
 	// scan whitespace, tab, newline, carriage return
 	s.start = s.cursor
-	ch := s.next()
-	for isSpace(ch) {
-		ch = s.next()
+	src := s.src
+	pos := s.cursor + 1
+	for pos < len(src) {
+		b := src[pos]
+		if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+			break
+		}
+		pos++
 	}
+	s.cursor = pos
 	return s.emit(SPACE)
 }
 
@@ -906,7 +1028,7 @@ func (s *Lexer) scanMultiLineComment() *Token {
 
 func (s *Lexer) scanPunctuation() *Token {
 	s.start = s.cursor
-	s.next()
+	s.cursor++
 	return s.emit(PUNCTUATION)
 }
 
@@ -948,13 +1070,12 @@ func (s *Lexer) scanDollarQuotedString() *Token {
 
 func (s *Lexer) scanPositionalParameter() *Token {
 	s.start = s.cursor
-	ch := s.nextBy(2) // consume the dollar sign and the number
-	for {
-		if !isDigit(ch) {
-			break
-		}
-		ch = s.next()
+	src := s.src
+	pos := s.cursor + 2 // consume the dollar sign and the first digit
+	for pos < len(src) && src[pos] >= '0' && src[pos] <= '9' {
+		pos++
 	}
+	s.cursor = pos
 	return s.emit(POSITIONAL_PARAMETER)
 }
 
@@ -995,17 +1116,11 @@ func (s *Lexer) scanUnknown() *Token {
 
 // Modify emit function to use positions and maintain links
 func (s *Lexer) emit(t TokenType) *Token {
-	tok := s.token
-	lastValueToken := tok.lastValueToken
-
-	// Zero other fields
-	*tok = Token{
-		Type:             t,
-		Value:            s.src[s.start:s.cursor],
-		isTableIndicator: s.isTableIndicator,
-		lastValueToken:   lastValueToken,
-	}
-
+	tok := &s.token
+	tok.Type = t
+	tok.Value = s.src[s.start:s.cursor]
+	tok.isTableIndicator = s.isTableIndicator
+	tok.commandIdx = 0
 	tok.hasDigits = s.hasDigits
 	tok.hasQuotes = s.hasQuotes
 	tok.isSimpleIdentifier = s.isSimpleIdentifier

@@ -8,6 +8,7 @@ package sqllexer
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -2188,6 +2189,11 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			expectedTables: []string{"orders"},
 		},
 		{
+			name:           "More than eight tables deduplicate cleanly after spilling to map",
+			input:          "SELECT * FROM t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t1, t9, t10",
+			expectedTables: []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"},
+		},
+		{
 			name:           "Truncated queries with partial clauses do not panic",
 			input:          "WITH RECURSIVE c AS (SELECT EXTRACT(EPOCH FROM ",
 			expectedTables: []string{},
@@ -2212,5 +2218,196 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			assertNoError(t, err)
 			assertEqual(t, test.expectedTables, metadata.Tables)
 		})
+	}
+}
+
+func TestCommandTrieIndices(t *testing.T) {
+	if len(commands) > 64 {
+		t.Fatalf("commands slice has %d entries; commandsMask uint64 only holds 64 bits", len(commands))
+	}
+
+	allCommandWords := make([]string, 0, len(commands)+len(tableIndicatorCommands))
+	allCommandWords = append(allCommandWords, commands...)
+	allCommandWords = append(allCommandWords, tableIndicatorCommands...)
+
+	for _, word := range allCommandWords {
+		lexer := New(strings.ToLower(word))
+		tok := lexer.Scan()
+		if tok.Type != COMMAND {
+			t.Errorf("word %q: expected token type COMMAND, got %v", word, tok.Type)
+			continue
+		}
+		if tok.commandIdx == 0 || int(tok.commandIdx) > len(commands) {
+			t.Errorf("word %q: invalid commandIdx %d (len(commands)=%d)", word, tok.commandIdx, len(commands))
+			continue
+		}
+		if got := commands[tok.commandIdx-1]; got != strings.ToUpper(word) {
+			t.Errorf("word %q: commands[%d] = %q, want %q", word, tok.commandIdx-1, got, strings.ToUpper(word))
+		}
+	}
+}
+
+func TestWriteASCIIUpper(t *testing.T) {
+	tests := []string{
+		"",
+		"SELECT",
+		"select",
+		"Select_From_123",
+		"ü_select",
+		"ß",
+	}
+	for _, input := range tests {
+		var b strings.Builder
+		writeASCIIUpper(&b, input)
+		assertEqual(t, strings.ToUpper(input), b.String())
+	}
+}
+
+func TestMetadataSetDeduplicationAndSize(t *testing.T) {
+	norm := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithCollectProcedures(true),
+	)
+
+	query := `/*c1*/ /*c2*/ /*c3*/ /*c4*/ /*c5*/ /*c6*/ /*c7*/ /*c8*/ /*c9*/ /*c1*/ /*c9*/
+		SELECT * FROM t1, t2, t3, t4, t5, t6, t7, t8, t9, t1, t9;
+		select * from t1;
+		CREATE PROCEDURE p1; CREATE PROCEDURE p2; CREATE PROCEDURE p3; CREATE PROCEDURE p4;
+		CREATE PROCEDURE p5; CREATE PROCEDURE p6; CREATE PROCEDURE p7; CREATE PROCEDURE p8;
+		CREATE PROCEDURE p9; create proc p1; create proc p9`
+
+	_, meta, err := norm.Normalize(query)
+	assertNoError(t, err)
+	assertEqual(t, []string{"t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"}, meta.Tables)
+	assertEqual(t, []string{"/*c1*/", "/*c2*/", "/*c3*/", "/*c4*/", "/*c5*/", "/*c6*/", "/*c7*/", "/*c8*/", "/*c9*/"}, meta.Comments)
+	assertEqual(t, []string{"p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9"}, meta.Procedures)
+	assertEqual(t, []string{"SELECT", "CREATE"}, meta.Commands)
+
+	expectedSize := 0
+	for _, s := range meta.Tables {
+		expectedSize += len(s)
+	}
+	for _, s := range meta.Comments {
+		expectedSize += len(s)
+	}
+	for _, s := range meta.Procedures {
+		expectedSize += len(s)
+	}
+	for _, s := range meta.Commands {
+		expectedSize += len(s)
+	}
+	assertEqual(t, expectedSize, meta.Size)
+
+	// Exercise addCommand fallback path when commandIdx is unset.
+	var ms metadataSet
+	var cmds []string
+	ms.addCommand(&Token{Type: COMMAND, Value: "customcmd"}, &cmds)
+	ms.addCommand(&Token{Type: COMMAND, Value: "CUSTOMCMD"}, &cmds)
+	assertEqual(t, []string{"CUSTOMCMD"}, cmds)
+	assertEqual(t, len("CUSTOMCMD"), ms.size)
+}
+
+func TestConcurrentSharedObfuscatorAndNormalizer(t *testing.T) {
+	obf := NewObfuscator(
+		WithReplaceDigits(true),
+		WithReplaceBoolean(true),
+		WithReplaceNull(true),
+		WithKeepISPredicate(true),
+		WithDollarQuotedFunc(true),
+	)
+	norm := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithCollectProcedures(true),
+		WithUppercaseKeywords(true),
+	)
+
+	cases := []struct {
+		dbms  DBMSType
+		query string
+	}{
+		{DBMSPostgres, "/*pg*/ select * from users where active is true and id = 42"},
+		{DBMSMySQL, "/*my*/ select * from `db` . `orders` where total = 100 and status = 'paid'"},
+		{DBMSSQLServer, "/*ms*/ select * from [dbo].[accounts] with (nolock) where id in (1, 2, 3)"},
+		{DBMSOracle, "/*or*/ select * from emp where note = q'[it's ok]' and dept = :d"},
+		{DBMSDB2, "/*db2*/ select * from sales where amount = 99"},
+		{DBMSSnowflake, "/*sf*/ select $1 from @stage/file where flag = true"},
+		{"", "select * from items where id in (1, 2, 3, 4)"},
+	}
+
+	const goroutines = 8
+	const iterations = 50
+
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := 0; g < goroutines; g++ {
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				tc := cases[(id+i)%len(cases)]
+				opt := WithDBMS(tc.dbms)
+
+				obfSQL := obf.Obfuscate(tc.query, opt)
+				if obfSQL == "" {
+					t.Errorf("Obfuscate(%q, %q) returned empty", tc.query, tc.dbms)
+					return
+				}
+				normSQL, meta, err := norm.Normalize(obfSQL, opt)
+				if err != nil || normSQL == "" || meta == nil {
+					t.Errorf("Normalize(%q, %q) failed: sql=%q meta=%v err=%v", obfSQL, tc.dbms, normSQL, meta, err)
+					return
+				}
+				combSQL, combMeta, err := ObfuscateAndNormalize(tc.query, obf, norm, opt)
+				if err != nil || combSQL == "" || combMeta == nil {
+					t.Errorf("ObfuscateAndNormalize(%q, %q) failed: sql=%q meta=%v err=%v", tc.query, tc.dbms, combSQL, combMeta, err)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func TestHotPathAllocationGuards(t *testing.T) {
+	obf := NewObfuscator()
+	norm := NewNormalizer(
+		WithCollectTables(true),
+		WithCollectCommands(true),
+		WithCollectComments(true),
+		WithCollectProcedures(true),
+	)
+
+	query := "SELECT id, name FROM users WHERE id = 12345 AND status = 'active'"
+
+	obfAllocs := testing.AllocsPerRun(100, func() {
+		if out := obf.Obfuscate(query); out == "" {
+			t.Fatal("unexpected empty obfuscated SQL")
+		}
+	})
+	if obfAllocs > 1 {
+		t.Errorf("Obfuscate(query) allocated %v times, want <= 1 (Lexer should stay stack-allocated)", obfAllocs)
+	}
+
+	normAllocs := testing.AllocsPerRun(100, func() {
+		out, meta, err := norm.Normalize(query)
+		if err != nil || out == "" || meta == nil {
+			t.Fatalf("Normalize failed: out=%q meta=%v err=%v", out, meta, err)
+		}
+	})
+	if normAllocs > 5 {
+		t.Errorf("Normalize(query) allocated %v times, want <= 5", normAllocs)
+	}
+
+	combAllocs := testing.AllocsPerRun(100, func() {
+		out, meta, err := ObfuscateAndNormalize(query, obf, norm)
+		if err != nil || out == "" || meta == nil {
+			t.Fatalf("ObfuscateAndNormalize failed: out=%q meta=%v err=%v", out, meta, err)
+		}
+	})
+	if combAllocs > 5 {
+		t.Errorf("ObfuscateAndNormalize(query) allocated %v times, want <= 5", combAllocs)
 	}
 }

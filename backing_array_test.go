@@ -116,3 +116,64 @@ func RunBackingArrayTests(t *testing.T, name string, processFunc BackingArrayTes
 		}
 	})
 }
+
+func TestShrinkBuilderString(t *testing.T) {
+	t.Run("empty string does not pin builder buffer", func(t *testing.T) {
+		var b strings.Builder
+		b.Grow(48)
+		b.WriteString("   ")
+		got := shrinkBuilderString(&b, strings.TrimSpace(b.String()))
+		if got != "" {
+			t.Fatalf("expected empty string, got %q", got)
+		}
+		if unsafe.StringData(got) != nil {
+			t.Errorf("expected nil backing pointer for empty string, got %p", unsafe.StringData(got))
+		}
+	})
+
+	t.Run("oversized builder clones to release excess capacity", func(t *testing.T) {
+		var b strings.Builder
+		b.Grow(1024)
+		b.WriteString("SELECT ?")
+		raw := b.String()
+		got := shrinkBuilderString(&b, raw)
+		if got != raw {
+			t.Fatalf("expected %q, got %q", raw, got)
+		}
+		if unsafe.StringData(got) == unsafe.StringData(raw) {
+			t.Errorf("expected oversized builder string to be cloned")
+		}
+	})
+
+	t.Run("tight builder reuses backing buffer without copying", func(t *testing.T) {
+		var b strings.Builder
+		b.Grow(100)
+		b.WriteString(strings.Repeat("a", 90))
+		raw := b.String()
+		got := shrinkBuilderString(&b, raw)
+		if got != raw {
+			t.Fatalf("expected %q, got %q", raw, got)
+		}
+		if unsafe.StringData(got) != unsafe.StringData(raw) {
+			t.Errorf("expected tight builder string to avoid cloning")
+		}
+	})
+
+	t.Run("empty normalized and obfuscated outputs return nil backing pointer", func(t *testing.T) {
+		commentOnly := "/* " + strings.Repeat("x", 32) + " */"
+		whitespaceOnly := strings.Repeat(" ", 32)
+
+		norm := NewNormalizer(WithCollectComments(false))
+		obf := NewObfuscator()
+
+		if got, _, err := norm.Normalize(commentOnly); err != nil || got != "" || unsafe.StringData(got) != nil {
+			t.Errorf("Normalize(commentOnly) = %q (ptr=%p, err=%v), want empty with nil ptr", got, unsafe.StringData(got), err)
+		}
+		if got := obf.Obfuscate(whitespaceOnly); got != "" || unsafe.StringData(got) != nil {
+			t.Errorf("Obfuscate(whitespaceOnly) = %q (ptr=%p), want empty with nil ptr", got, unsafe.StringData(got))
+		}
+		if got, _, err := ObfuscateAndNormalize(commentOnly, obf, norm); err != nil || got != "" || unsafe.StringData(got) != nil {
+			t.Errorf("ObfuscateAndNormalize(commentOnly) = %q (ptr=%p, err=%v), want empty with nil ptr", got, unsafe.StringData(got), err)
+		}
+	})
+}
