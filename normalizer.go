@@ -728,7 +728,7 @@ func (n *Normalizer) normalizeToken(lexer *Lexer, normalizedSQLBuilder *strings.
 	var groupablePlaceholder groupablePlaceholder
 	var headState headState
 	var colonCtx colonContext
-	metaState := metadataState{dbms: lexer.config.DBMS, mssqlDML: lexer.config.DBMS == DBMSSQLServer}
+	metaState := metadataState{dbms: lexer.config.DBMS, mssqlDML: n.config.CollectTables && lexer.config.DBMS == DBMSSQLServer}
 
 	var lastValueToken *LastValueToken
 	collectMeta := n.shouldCollectMetadata()
@@ -847,7 +847,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 					state.flags = state.classifyTableIndicator(token, lastValueToken, false)
 				}
 			}
-			if state.mssqlDML && n.config.CollectTables {
+			if state.mssqlDML {
 				state.dmlEnter(token, lastValueToken)
 			}
 			return
@@ -897,7 +897,7 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 		}
 	}
 
-	if state.dml != dmlNone && state.dmlStep(token, tokenVal, quoted, meta, statementMetadata) {
+	if state.dml != dmlNone && state.dmlStep(token, lastValueToken, tokenVal, quoted, meta, statementMetadata) {
 		return
 	}
 

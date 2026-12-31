@@ -30,7 +30,7 @@ var dmlExcludedPredecessors = [...]string{
 }
 
 var dmlTargetStoplist = [...]string{
-	"TO", "ON", "OF", "GO", "FOR", "END", "ELSE", "WHEN", "WHERE", "OUTPUT", "OPTION",
+	"TO", "ON", "OF", "GO", "FOR", "END", "ELSE", "WHEN", "WHERE", "OUTPUT", "OPTION", "RANGE",
 }
 
 var dmlRowsetFunctions = [...]string{
@@ -131,6 +131,14 @@ func (m *metadataState) flushPendingDML(meta *metadataSet, sm *StatementMetadata
 	m.pendingDMLTarget = ""
 }
 
+func isStatementBreak(token *Token, quoted bool) bool {
+	if quoted || token.Type != IDENT {
+		return false
+	}
+	return len(token.Value) == 2 && strings.EqualFold(token.Value, "GO") ||
+		len(token.Value) == 5 && strings.EqualFold(token.Value, "FETCH")
+}
+
 func isWhereKeyword(token *Token, quoted bool) bool {
 	return !quoted && token.Type != PUNCTUATION && len(token.Value) == 5 && strings.EqualFold(token.Value, "WHERE")
 }
@@ -139,7 +147,7 @@ func isTopKeyword(token *Token) bool {
 	return token.Type == KEYWORD && len(token.Value) == 3 && strings.EqualFold(token.Value, "TOP")
 }
 
-func (m *metadataState) dmlStep(token *Token, tokenVal string, quoted bool, meta *metadataSet, sm *StatementMetadata) bool {
+func (m *metadataState) dmlStep(token *Token, last *LastValueToken, tokenVal string, quoted bool, meta *metadataSet, sm *StatementMetadata) bool {
 	switch m.dml {
 	case dmlPendingTarget:
 		switch {
@@ -148,9 +156,12 @@ func (m *metadataState) dmlStep(token *Token, tokenVal string, quoted bool, meta
 			m.flushPendingDML(meta, sm)
 		case m.parenDepth != m.dmlPendingDepth:
 		case token.Type == KEYWORD && len(token.Value) == 4 && strings.EqualFold(token.Value, "FROM"):
+			if last != nil && len(last.Value) == 8 && strings.EqualFold(last.Value, "DISTINCT") {
+				return false
+			}
 			m.pendingDMLTarget = ""
 			m.dml = dmlNone
-		case token.Type == COMMAND, isWhereKeyword(token, quoted):
+		case token.Type == COMMAND, isWhereKeyword(token, quoted), isStatementBreak(token, quoted):
 			m.flushPendingDML(meta, sm)
 		}
 	case dmlAwaitTop:
