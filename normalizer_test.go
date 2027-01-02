@@ -1979,6 +1979,36 @@ func TestNormalizerTableMetadataExtraction(t *testing.T) {
 			expectedTables: []string{"orders", "customers"},
 		},
 		{
+			name:           "MySQL UPDATE IGNORE collects the table instead of the modifier",
+			input:          "UPDATE IGNORE users SET a = ?",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSMySQL)},
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "MySQL UPDATE LOW_PRIORITY collects the table instead of the modifier",
+			input:          "UPDATE LOW_PRIORITY users SET a = ?",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSMySQL)},
+			expectedTables: []string{"users"},
+		},
+		{
+			name:           "MySQL UPDATE with both modifiers collects comma-separated tables",
+			input:          "update low_priority ignore `users` u, orders o SET u.a = o.a",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSMySQL)},
+			expectedTables: []string{"users", "orders"},
+		},
+		{
+			name:           "MySQL UPDATE of a quoted table named like a modifier",
+			input:          "UPDATE `ignore` SET a = ?",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSMySQL)},
+			expectedTables: []string{"ignore"},
+		},
+		{
+			name:           "PostgreSQL UPDATE of a table named ignore",
+			input:          "UPDATE ignore SET a = ?",
+			lexerOpts:      []lexerOption{WithDBMS(DBMSPostgres)},
+			expectedTables: []string{"ignore"},
+		},
+		{
 			name:           "Oracle SELECT INTO bind variables does not collect variables",
 			input:          "SELECT a, b, c INTO :v1, :v2, :v3 FROM employees WHERE id = :id",
 			lexerOpts:      []lexerOption{WithDBMS(DBMSOracle)},

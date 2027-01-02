@@ -464,6 +464,13 @@ func (m *metadataState) isTableIndicatorToken(token *Token) bool {
 			len(token.Value) == 5 && strings.EqualFold(token.Value, "USING"))
 }
 
+// LOW_PRIORITY and IGNORE are reserved words in MySQL, so an unquoted one in
+// table position is the modifier in UPDATE [LOW_PRIORITY] [IGNORE] tbl.
+func (m *metadataState) isMySQLUpdateModifier(token *Token) bool {
+	return m.dbms == DBMSMySQL && m.flags&metaPrevTableIndicator != 0 && token.Type == IDENT &&
+		(strings.EqualFold(token.Value, "LOW_PRIORITY") || strings.EqualFold(token.Value, "IGNORE"))
+}
+
 func (m *metadataState) openParen(lastValueToken *LastValueToken) {
 	m.parenDepth++
 	if lastValueToken != nil && (lastValueToken.Type == FUNCTION || lastValueToken.Type == IDENT) &&
@@ -965,6 +972,10 @@ func (n *Normalizer) collectMetadata(token *Token, lastValueToken *LastValueToke
 			state.pendingFuncTable = ""
 			state.funcHintAllowsTableList = false
 		}
+	}
+
+	if !quoted && state.isMySQLUpdateModifier(token) {
+		return
 	}
 
 	wasExpectTable := state.tableList == tableListExpectTable
